@@ -1,0 +1,45 @@
+{
+  "format": "M35_NKA",
+  "version": 1,
+  "name": "Trap Vox",
+  "category": "Trap",
+  "author": "M35",
+  "description": "Original M35 demonstration preset: Trap Vox",
+  "engine": "NOTES",
+  "playback": "ONE_SHOT",
+  "samples": [
+    {
+      "file": "Samples/Vocal/trap_vox.wav",
+      "root_note": 57,
+      "volume": 0.9
+    }
+  ],
+  "slices": [],
+  "midi_mapping": {},
+  "effects": {
+    "reverb": 0.28,
+    "delay": 0.35,
+    "chorus": 0.0,
+    "phaser": 0.0,
+    "flanger": 0.0,
+    "distortion": 0.12,
+    "eq_low": 0.15,
+    "eq_mid": 0.0,
+    "eq_high": -0.1,
+    "low_pass": 0.08,
+    "high_pass": 0.12,
+    "compressor": 0.35
+  },
+  "envelope": {
+    "attack": 0.0,
+    "decay": 0.12,
+    "sustain": 0.7,
+    "release": 0.25
+  },
+  "master_volume": 0.9,
+  "pitch_shift": 0.0,
+  "time_stretch": 1.0,
+  "loop_beats": 1.0,
+  "slice_count": 8,
+  "favorite": false
+}

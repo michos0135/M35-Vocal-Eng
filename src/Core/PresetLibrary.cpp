@@ -1,0 +1,561 @@
+#include "PresetLibrary.hpp"
+
+#include <algorithm>
+#include <cctype>
+#include <cstdlib>
+#include <fstream>
+#include <set>
+#include <sstream>
+#include <system_error>
+
+namespace m35
+{
+namespace
+{
+
+namespace fs = std::filesystem;
+
+fs::path normalPath (const fs::path& path)
+{
+    std::error_code error;
+    auto absolute = fs::absolute (path, error);
+    if (error) absolute = path;
+    auto canonical = fs::weakly_canonical (absolute, error);
+    return (error ? absolute : canonical).lexically_normal();
+}
+
+bool pathStartsWith (const fs::path& path, const fs::path& prefix)
+{
+    auto pathIt = path.begin();
+    auto prefixIt = prefix.begin();
+    for (; prefixIt != prefix.end(); ++prefixIt, ++pathIt)
+    {
+        if (pathIt == path.end() || lowerCase (pathIt->string()) != lowerCase (prefixIt->string())) return false;
+    }
+    return true;
+}
+
+std::string pathKey (const fs::path& path)
+{
+    return lowerCase (normalPath (path).generic_string());
+}
+
+bool hasNkaExtension (const fs::path& path)
+{
+    return lowerCase (path.extension().string()) == ".nka";
+}
+
+fs::path uniquePath (fs::path path)
+{
+    if (! fs::exists (path)) return path;
+    const auto extension = path.extension();
+    const auto stem = path.stem().string();
+    const auto parent = path.parent_path();
+    for (int index = 2; index < 10000; ++index)
+    {
+        auto candidate = parent / (stem + " " + std::to_string (index) + extension.string());
+        if (! fs::exists (candidate)) return candidate;
+    }
+    throw std::runtime_error ("Cannot allocate a unique preset filename");
+}
+
+std::string joinErrors (const std::vector<std::string>& errors)
+{
+    std::string result;
+    for (const auto& error : errors)
+    {
+        if (! result.empty()) result += "\n";
+        result += error;
+    }
+    return result;
+}
+
+} // namespace
+
+std::string lowerCase (std::string value)
+{
+    std::transform (value.begin(), value.end(), value.begin(), [] (unsigned char c)
+    {
+        return static_cast<char> (std::tolower (c));
+    });
+    return value;
+}
+
+std::string safeFileName (const std::string& value)
+{
+    std::string result;
+    result.reserve (value.size());
+    for (const auto c : value)
+    {
+        const auto uc = static_cast<unsigned char> (c);
+        if (uc < 32 || c == '/' || c == '\\' || c == ':' || c == '"' || c == '<'
+            || c == '>' || c == '|' || c == '?' || c == '*') result.push_back ('_');
+        else result.push_back (c);
+    }
+    while (! result.empty() && (result.front() == ' ' || result.front() == '.')) result.erase (result.begin());
+    while (! result.empty() && result.back() == ' ') result.pop_back();
+    if (result.empty() || result == "." || result == "..") result = "Untitled";
+    return result;
+}
+
+fs::path PresetLibrary::defaultSettingsFile()
+{
+    if (const auto* overridePath = std::getenv ("M35_SETTINGS_FILE")) return fs::path (overridePath);
+#ifdef _WIN32
+    if (const auto* appData = std::getenv ("APPDATA")) return fs::path (appData) / "M35 Vocal Engine" / "libraries.json";
+#else
+    if (const auto* home = std::getenv ("HOME")) return fs::path (home) / ".m35_vocal_engine" / "libraries.json";
+#endif
+    return fs::current_path() / ".m35_vocal_engine" / "libraries.json";
+}
+
+PresetLibrary::PresetLibrary (fs::path settingsFile) : settingsFile_ (std::move (settingsFile))
+{
+    if (settingsFile_.empty()) settingsFile_ = defaultSettingsFile();
+    loadSettings();
+
+    if (const auto* root = std::getenv ("M35_LIBRARY_ROOT"))
+    {
+        if (*root != '\0') addRoot (root, false);
+    }
+    else if (roots_.empty())
+    {
+        // This is useful for a source-tree build. Installed plugins can instead
+        // select their library folder explicitly from the browser.
+        const auto current = normalPath (fs::current_path());
+        if (fs::is_directory (current / "Presets") && fs::is_directory (current / "Samples")) addRoot (current, false);
+    }
+}
+
+void PresetLibrary::loadSettings()
+{
+    std::error_code error;
+    if (! fs::is_regular_file (settingsFile_, error)) return;
+    try
+    {
+        std::ifstream stream (settingsFile_, std::ios::binary);
+        std::stringstream buffer;
+        buffer << stream.rdbuf();
+        const auto json = parseJson (buffer.str());
+        if (const auto* roots = json.find ("libraries"))
+        {
+            for (const auto& item : roots->asArray())
+            {
+                const auto path = normalPath (item.asString());
+                if (fs::is_directory (path) && std::find (roots_.begin(), roots_.end(), path) == roots_.end())
+                    roots_.push_back (path);
+            }
+        }
+        if (const auto* favorites = json.find ("favorites"))
+        {
+            for (const auto& [path, value] : favorites->asObject()) favorites_[pathKey (path)] = value.asBool();
+        }
+    }
+    catch (const std::exception& errorValue)
+    {
+        lastError_ = "Cannot read library settings: " + std::string (errorValue.what());
+    }
+}
+
+void PresetLibrary::persistSettingsLocked() const
+{
+    Json::Array roots;
+    for (const auto& root : roots_) roots.emplace_back (root.generic_string());
+    Json::Object favorites;
+    for (const auto& [path, value] : favorites_) favorites[path] = value;
+    const auto json = Json::object ({ { "version", 1 }, { "libraries", std::move (roots) },
+                                      { "favorites", std::move (favorites) } });
+    std::error_code error;
+    if (settingsFile_.has_parent_path()) fs::create_directories (settingsFile_.parent_path(), error);
+    if (error) return;
+    auto temporary = settingsFile_;
+    temporary += ".tmp";
+    {
+        std::ofstream stream (temporary, std::ios::binary | std::ios::trunc);
+        if (! stream) return;
+        stream << stringifyJson (json);
+    }
+    fs::remove (settingsFile_, error);
+    error.clear();
+    fs::rename (temporary, settingsFile_, error);
+    if (error) fs::remove (temporary);
+}
+
+std::vector<fs::path> PresetLibrary::getRoots() const
+{
+    std::lock_guard lock (mutex_);
+    return roots_;
+}
+
+bool PresetLibrary::addRoot (const fs::path& requestedRoot, bool persist)
+{
+    auto root = normalPath (requestedRoot);
+    std::error_code error;
+    if (! fs::is_directory (root, error)) return false;
+    if (lowerCase (root.filename().string()) == "presets") root = root.parent_path();
+    {
+        std::lock_guard lock (mutex_);
+        if (std::find (roots_.begin(), roots_.end(), root) == roots_.end()) roots_.push_back (root);
+        if (persist) persistSettingsLocked();
+    }
+    rescan();
+    return true;
+}
+
+bool PresetLibrary::removeRoot (const fs::path& requestedRoot, bool persist)
+{
+    const auto root = normalPath (requestedRoot);
+    {
+        std::lock_guard lock (mutex_);
+        const auto oldSize = roots_.size();
+        roots_.erase (std::remove (roots_.begin(), roots_.end(), root), roots_.end());
+        if (roots_.size() == oldSize) return false;
+        if (persist) persistSettingsLocked();
+    }
+    rescan();
+    return true;
+}
+
+void PresetLibrary::rescan()
+{
+    std::vector<fs::path> roots;
+    {
+        std::lock_guard lock (mutex_);
+        roots = roots_;
+    }
+    rescanAndStore (roots);
+}
+
+void PresetLibrary::rescanAndStore (const std::vector<fs::path>& roots)
+{
+    std::vector<LibraryEntry> found;
+    std::vector<std::string> errors;
+    std::set<std::string> seen;
+
+    for (const auto& root : roots)
+    {
+        const auto scanRoot = fs::is_directory (root / "Presets") ? root / "Presets" : root;
+        std::error_code error;
+        if (! fs::is_directory (scanRoot, error)) continue;
+        try
+        {
+            for (fs::recursive_directory_iterator it (scanRoot, fs::directory_options::skip_permission_denied), end;
+                 it != end; ++it)
+            {
+                const auto path = it->path();
+                if (it->is_directory())
+                {
+                    const auto name = lowerCase (path.filename().string());
+                    if (name == "samples" || name == ".git" || name == "__pycache__") it.disable_recursion_pending();
+                    continue;
+                }
+                if (! it->is_regular_file()) continue;
+                const auto extension = lowerCase (path.extension().string());
+                if (extension == ".nki" || extension == ".nksn" || extension == ".ncw")
+                {
+                    errors.push_back (path.string() + ": unsupported proprietary format (not loaded)");
+                    continue;
+                }
+                if (! hasNkaExtension (path)) continue;
+                const auto key = pathKey (path);
+                if (! seen.insert (key).second) continue;
+                try
+                {
+                    auto preset = Preset::load (path);
+                    preset.library_root = root;
+                    LibraryEntry entry { preset, normalPath (path), preset.favorite };
+                    std::lock_guard lock (mutex_);
+                    if (const auto favorite = favorites_.find (key); favorite != favorites_.end())
+                    {
+                        entry.favorite = favorite->second;
+                        entry.preset.favorite = favorite->second;
+                    }
+                    found.push_back (std::move (entry));
+                }
+                catch (const std::exception& errorValue)
+                {
+                    errors.push_back (path.string() + ": " + errorValue.what());
+                }
+            }
+        }
+        catch (const std::exception& errorValue)
+        {
+            errors.push_back (scanRoot.string() + ": " + errorValue.what());
+        }
+    }
+
+    std::sort (found.begin(), found.end(), [] (const LibraryEntry& a, const LibraryEntry& b)
+    {
+        if (lowerCase (a.preset.category) != lowerCase (b.preset.category))
+            return lowerCase (a.preset.category) < lowerCase (b.preset.category);
+        return lowerCase (a.preset.name) < lowerCase (b.preset.name);
+    });
+    {
+        std::lock_guard lock (mutex_);
+        entries_ = std::move (found);
+        lastError_ = joinErrors (errors);
+    }
+}
+
+std::vector<LibraryEntry> PresetLibrary::entries() const
+{
+    std::lock_guard lock (mutex_);
+    return entries_;
+}
+
+std::vector<LibraryEntry> PresetLibrary::query (const std::string& search,
+                                                 const std::string& category,
+                                                 bool favoritesOnly) const
+{
+    const auto needle = lowerCase (search);
+    const auto wantedCategory = lowerCase (category);
+    std::vector<LibraryEntry> result;
+    for (const auto& entry : entries())
+    {
+        if (favoritesOnly && ! entry.favorite) continue;
+        if (! wantedCategory.empty() && wantedCategory != "all" && wantedCategory != "*"
+            && lowerCase (entry.preset.category) != wantedCategory) continue;
+        if (! needle.empty() && lowerCase (entry.preset.name).find (needle) == std::string::npos
+            && lowerCase (entry.preset.description).find (needle) == std::string::npos) continue;
+        result.push_back (entry);
+    }
+    return result;
+}
+
+std::vector<std::string> PresetLibrary::categories() const
+{
+    std::set<std::string> unique;
+    for (const auto& entry : entries()) unique.insert (entry.preset.category);
+    for (const auto& root : getRoots())
+    {
+        const auto presets = root / "Presets";
+        std::error_code error;
+        if (! fs::is_directory (presets, error)) continue;
+        for (fs::directory_iterator it (presets, fs::directory_options::skip_permission_denied, error), end;
+             it != end && ! error; it.increment (error))
+        {
+            if (it->is_directory()) unique.insert (it->path().filename().string());
+        }
+    }
+    unique.insert ("Custom");
+    return { unique.begin(), unique.end() };
+}
+
+fs::path PresetLibrary::rootForPath (const fs::path& path) const
+{
+    const auto normalized = normalPath (path);
+    std::lock_guard lock (mutex_);
+    fs::path best;
+    for (const auto& root : roots_)
+    {
+        if (pathStartsWith (normalized, root) && root.string().size() >= best.string().size()) best = root;
+    }
+    return best;
+}
+
+Preset PresetLibrary::loadPreset (const fs::path& path) const
+{
+    auto preset = Preset::load (path);
+    preset.library_root = rootForPath (path);
+    std::lock_guard lock (mutex_);
+    if (const auto favorite = favorites_.find (pathKey (path)); favorite != favorites_.end())
+        preset.favorite = favorite->second;
+    return preset;
+}
+
+fs::path PresetLibrary::resolveSample (const Preset& preset, const std::string& file) const
+{
+    const fs::path requested (file);
+    if (requested.is_absolute()) return requested.lexically_normal();
+
+    std::vector<fs::path> candidates;
+    const auto sourceDirectory = preset.source_path.has_parent_path() ? preset.source_path.parent_path() : fs::current_path();
+    const auto root = ! preset.library_root.empty() ? preset.library_root : rootForPath (preset.source_path);
+    candidates.push_back (sourceDirectory / requested);
+    if (! root.empty()) candidates.push_back (root / requested);
+    candidates.push_back (sourceDirectory / "Samples" / requested);
+    if (! root.empty()) candidates.push_back (root / "Samples" / requested);
+    auto ancestor = sourceDirectory;
+    for (int i = 0; i < 5 && ! ancestor.empty(); ++i, ancestor = ancestor.parent_path())
+    {
+        candidates.push_back (ancestor / requested);
+        candidates.push_back (ancestor / "Samples" / requested);
+    }
+    for (const auto& candidate : candidates)
+    {
+        std::error_code error;
+        if (fs::is_regular_file (candidate, error)) return normalPath (candidate);
+    }
+    return normalPath (candidates.front());
+}
+
+void PresetLibrary::importSamples (Preset& preset, const fs::path& sourcePreset, const fs::path& root)
+{
+    const auto destinationDirectory = root / "Samples" / "Imported";
+    for (auto& sample : preset.samples)
+    {
+        const auto source = resolveSample (preset, sample.file);
+        std::error_code error;
+        if (! fs::is_regular_file (source, error)) continue;
+        fs::create_directories (destinationDirectory, error);
+        if (error) continue;
+        auto destination = uniquePath (destinationDirectory / safeFileName (source.filename().string()));
+        fs::copy_file (source, destination, fs::copy_options::none, error);
+        if (error) continue;
+        sample.file = "Samples/Imported/" + destination.filename().string();
+    }
+    preset.source_path = normalPath (sourcePreset);
+    preset.library_root = root;
+}
+
+fs::path PresetLibrary::savePreset (Preset preset, const fs::path& destination)
+{
+    const auto sourceRoot = ! preset.library_root.empty() ? normalPath (preset.library_root)
+                                                          : rootForPath (preset.source_path);
+    auto destinationRoot = destination.empty() ? fs::path {} : rootForPath (destination);
+    auto root = ! sourceRoot.empty() ? sourceRoot : destinationRoot;
+    if (root.empty())
+    {
+        std::lock_guard lock (mutex_);
+        if (! roots_.empty()) root = roots_.front();
+    }
+
+    fs::path output = destination;
+    if (output.empty())
+    {
+        if (! preset.source_path.empty()) output = preset.source_path;
+        else
+        {
+            if (root.empty()) throw std::runtime_error ("Select a library before saving a preset");
+            output = root / "Presets" / safeFileName (preset.category) / (safeFileName (preset.name) + ".nka");
+        }
+    }
+    output = normalPath (output);
+    destinationRoot = rootForPath (output);
+    if (root.empty()) root = destinationRoot;
+
+    const auto resolutionRoot = ! sourceRoot.empty() ? sourceRoot : root;
+    const auto rootChanged = destinationRoot.empty()
+                             || (! sourceRoot.empty() && pathKey (sourceRoot) != pathKey (destinationRoot));
+    if (rootChanged)
+    {
+        // A preset moved to another library (or outside all registered
+        // libraries) cannot keep root-relative sample paths unchanged.
+        preset.library_root = resolutionRoot;
+        for (auto& sample : preset.samples)
+        {
+            if (fs::path (sample.file).is_relative())
+            {
+                const auto resolved = resolveSample (preset, sample.file);
+                std::error_code sampleError;
+                if (fs::is_regular_file (resolved, sampleError)) sample.file = normalPath (resolved).generic_string();
+            }
+        }
+    }
+    preset.source_path = output;
+    preset.library_root = destinationRoot;
+    preset.save (output);
+    rescan();
+    return output;
+}
+
+fs::path PresetLibrary::importFile (const fs::path& source, const fs::path& requestedRoot,
+                                    const std::string& category)
+{
+    if (! hasNkaExtension (source)) throw std::invalid_argument ("Only .nka presets can be imported");
+    auto root = normalPath (requestedRoot);
+    if (lowerCase (root.filename().string()) == "presets") root = root.parent_path();
+    if (! fs::is_directory (root)) throw std::invalid_argument ("Import library does not exist");
+    auto preset = loadPreset (source);
+    if (! category.empty()) preset.category = safeFileName (category);
+    if (preset.category.empty()) preset.category = "Custom";
+    importSamples (preset, source, root);
+    const auto destination = uniquePath (root / "Presets" / safeFileName (preset.category)
+                                         / (safeFileName (preset.name) + ".nka"));
+    preset.save (destination);
+    rescan();
+    return destination;
+}
+
+std::vector<fs::path> PresetLibrary::importFolder (const fs::path& source, const fs::path& root,
+                                                    const std::string& category)
+{
+    if (! fs::is_directory (source)) throw std::invalid_argument ("Import folder does not exist");
+    std::vector<fs::path> files;
+    for (fs::recursive_directory_iterator it (source, fs::directory_options::skip_permission_denied), end;
+         it != end; ++it)
+    {
+        if (it->is_regular_file() && hasNkaExtension (it->path())) files.push_back (it->path());
+    }
+    std::vector<fs::path> imported;
+    for (const auto& file : files)
+    {
+        try { imported.push_back (importFile (file, root, category)); }
+        catch (const std::exception&) { /* Continue importing the remaining valid presets. */ }
+    }
+    if (imported.empty() && ! files.empty()) throw std::runtime_error ("No valid NKA presets were imported");
+    return imported;
+}
+
+fs::path PresetLibrary::createCategory (const fs::path& requestedRoot, const std::string& category)
+{
+    auto root = normalPath (requestedRoot);
+    if (lowerCase (root.filename().string()) == "presets") root = root.parent_path();
+    const auto destination = root / "Presets" / safeFileName (category);
+    std::error_code error;
+    fs::create_directories (destination, error);
+    if (error) throw std::runtime_error ("Cannot create category: " + error.message());
+    rescan();
+    return destination;
+}
+
+fs::path PresetLibrary::duplicatePreset (const fs::path& source)
+{
+    auto preset = loadPreset (source);
+    preset.name = "Copy of " + preset.name;
+    const auto destination = uniquePath (source.parent_path() / (safeFileName (preset.name) + ".nka"));
+    preset.source_path = destination;
+    preset.save (destination);
+    rescan();
+    return destination;
+}
+
+bool PresetLibrary::deletePreset (const fs::path& path)
+{
+    const auto normalized = normalPath (path);
+    bool known = false;
+    for (const auto& entry : entries()) known = known || normalPath (entry.path) == normalized;
+    if (! known || ! hasNkaExtension (normalized)) return false;
+    const auto root = rootForPath (normalized);
+    if (root.empty() || ! pathStartsWith (normalized, root)) return false;
+    std::error_code error;
+    const auto result = fs::remove (normalized, error);
+    if (! error && result) rescan();
+    return result && ! error;
+}
+
+void PresetLibrary::setFavorite (const fs::path& path, bool favorite)
+{
+    const auto key = pathKey (path);
+    {
+        std::lock_guard lock (mutex_);
+        favorites_[key] = favorite;
+        for (auto& entry : entries_)
+        {
+            if (pathKey (entry.path) == key)
+            {
+                entry.favorite = favorite;
+                entry.preset.favorite = favorite;
+            }
+        }
+        persistSettingsLocked();
+    }
+}
+
+std::string PresetLibrary::lastError() const
+{
+    std::lock_guard lock (mutex_);
+    return lastError_;
+}
+
+} // namespace m35

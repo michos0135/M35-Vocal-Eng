@@ -1,0 +1,46 @@
+{
+  "format": "M35_NKA",
+  "version": 1,
+  "name": "Etherium",
+  "category": "Ambient",
+  "author": "M35",
+  "description": "Original M35 demonstration preset: Etherium",
+  "engine": "LOOPS",
+  "playback": "LOOP",
+  "samples": [
+    {
+      "file": "Samples/Atmosphere/etherium.wav",
+      "root_note": 60,
+      "volume": 0.82,
+      "loop": true
+    }
+  ],
+  "slices": [],
+  "midi_mapping": {},
+  "effects": {
+    "reverb": 0.55,
+    "delay": 0.25,
+    "chorus": 0.18,
+    "phaser": 0.0,
+    "flanger": 0.0,
+    "distortion": 0.0,
+    "eq_low": -0.1,
+    "eq_mid": 0.0,
+    "eq_high": 0.15,
+    "low_pass": 0.0,
+    "high_pass": 0.08,
+    "compressor": 0.0
+  },
+  "envelope": {
+    "attack": 0.4,
+    "decay": 0.5,
+    "sustain": 0.75,
+    "release": 1.8
+  },
+  "master_volume": 0.9,
+  "pitch_shift": 0.0,
+  "time_stretch": 1.0,
+  "loop_beats": 2.0,
+  "slice_count": 8,
+  "favorite": false
+}

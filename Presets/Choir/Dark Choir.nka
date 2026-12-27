@@ -1,0 +1,45 @@
+{
+  "format": "M35_NKA",
+  "version": 1,
+  "name": "Dark Choir",
+  "category": "Choir",
+  "author": "M35",
+  "description": "Original M35 demonstration preset: Dark Choir",
+  "engine": "NOTES",
+  "playback": "ONE_SHOT",
+  "samples": [
+    {
+      "file": "Samples/Choir/dark_choir.wav",
+      "root_note": 48,
+      "volume": 0.9
+    }
+  ],
+  "slices": [],
+  "midi_mapping": {},
+  "effects": {
+    "reverb": 0.5,
+    "delay": 0.08,
+    "chorus": 0.22,
+    "phaser": 0.0,
+    "flanger": 0.0,
+    "distortion": 0.0,
+    "eq_low": 0.15,
+    "eq_mid": -0.1,
+    "eq_high": -0.15,
+    "low_pass": 0.12,
+    "high_pass": 0.05,
+    "compressor": 0.15
+  },
+  "envelope": {
+    "attack": 0.08,
+    "decay": 0.4,
+    "sustain": 0.8,
+    "release": 1.2
+  },
+  "master_volume": 0.9,
+  "pitch_shift": 0.0,
+  "time_stretch": 1.0,
+  "loop_beats": 1.0,
+  "slice_count": 8,
+  "favorite": false
+}

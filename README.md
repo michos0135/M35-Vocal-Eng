@@ -1,1 +1,182 @@
-# M35-Vocal-Eng
+# M35 Vocal Engine
+
+Instrumento virtual vocal modular para Windows 10 y Windows 11. El proyecto combina C++20, JUCE 8 y VST3 con un motor de samples, tres modos de reproducción, presets `.nka`, bibliotecas externas y un editor gráfico.
+
+## Estado de validación
+
+- El núcleo C++ compila y las pruebas pasan en Linux.
+- Los presets y las referencias a samples incluidos fueron validados.
+- El procesador y el editor se validaron sintácticamente contra las cabeceras de JUCE 8.0.9.
+- Este entorno no dispone de MSVC ni de las dependencias gráficas de Windows. Por tanto, el archivo `.vst3` y el instalador `.exe` deben generarse en Windows; el repositorio no contiene binarios Windows precompilados.
+
+## Funcionalidad implementada
+
+### Motores de sonido
+
+- **NOTES:** reproducción cromática mediante notas MIDI y `root_note`.
+- **SLICES:** fragmentos asignables a notas, con slices explícitos o división automática.
+- **LOOPS:** reproducción de frases completas sincronizada con el BPM del host.
+
+### Presets y bibliotecas `.nka`
+
+- JSON válido internamente, con extensión `.nka` y versión `M35_NKA` 1.
+- Carga, guardado, guardado como, duplicado y eliminación controlada.
+- Importación de archivos y carpetas completas.
+- Búsqueda por nombre o descripción, filtro por categoría y filtro de favoritos.
+- Creación de categorías y botón **RESCAN**.
+- Carpetas externas seleccionables y persistencia de raíces y favoritos.
+- Resolución de rutas absolutas y relativas a presets, biblioteca y samples.
+
+### Editor y audio
+
+- Nombre, categoría, descripción, samples, root note, pitch, volumen, pan, Start/End, reverse, loop y ADSR.
+- Mapeo MIDI editable con líneas `nota=slice`, por ejemplo `60=0`.
+- Pitch shift, time-stretch granular, reverse, loop, reverb, delay, chorus, phaser, flanger, distortion, EQ, low pass, high pass y compressor.
+- Controles registrados como parámetros automatizables mediante `AudioProcessorValueTreeState`.
+- Recuperación del preset, las rutas y los parámetros al guardar y reabrir el proyecto.
+
+### Interfaz
+
+Panel negro con paneles gris oscuro, acentos violetas y azules, controles circulares, waveform y distribución en tres zonas:
+
+- Izquierda: navegador de presets y bibliotecas.
+- Centro: sample, waveform, motor, ADSR y controles de capa.
+- Derecha: efectos.
+- Inferior: guardado y configuración avanzada.
+
+## Estructura de la biblioteca
+
+```text
+M35 Vocal Engine/
+├── M35 Vocal Engine.vst3       # generado al compilar
+├── Presets/
+│   ├── Ambient/
+│   ├── Choir/
+│   ├── Vocal Chops/
+│   ├── Loops/
+│   ├── Trap/
+│   ├── R&B/
+│   ├── Experimental/
+│   └── Custom/
+└── Samples/
+    ├── Choir/
+    ├── Vocal/
+    ├── Atmosphere/
+    ├── Loops/
+    └── Custom/
+```
+
+La raíz de una biblioteca es la carpeta que contiene `Presets` y `Samples`. Ejemplo de referencia dentro de un preset:
+
+```text
+Samples/Vocal/voice01.wav
+```
+
+## Compilación en Windows
+
+Requisitos: Visual Studio 2022 con **Desktop development with C++**, CMake 3.22 o posterior, Git y Windows de 64 bits. JUCE se descarga durante la configuración con `FetchContent`; para una compilación offline use `-DFETCHCONTENT_SOURCE_DIR_JUCE` con una copia local de JUCE 8.0.9. El plugin no necesita internet al ejecutar.
+
+```powershell
+cmake -S . -B build-windows -G "Visual Studio 17 2022" -A x64 `
+  -DM35_BUILD_PLUGIN=ON -DM35_BUILD_TESTS=ON
+cmake --build build-windows --config Release --target M35VocalEngine_VST3
+ctest --test-dir build-windows -C Release --output-on-failure
+```
+
+El artefacto se genera en:
+
+```text
+build-windows/M35VocalEngine_artefacts/Release/VST3/M35 Vocal Engine.vst3
+```
+
+Para compilar solamente el núcleo y sus pruebas:
+
+```powershell
+cmake -S . -B build-core -DM35_BUILD_PLUGIN=OFF -DM35_BUILD_TESTS=ON
+cmake --build build-core --config Release
+ctest --test-dir build-core -C Release --output-on-failure
+```
+
+Consulte `docs/BUILD_WINDOWS.md` para instalación y empaquetado.
+
+## Uso en FL Studio
+
+1. Copie el `.vst3` a una carpeta VST3 reconocida por FL Studio y actualice el escaneo de plugins.
+2. Abra **M35 Vocal Engine** como instrumento.
+3. Pulse **LIBRARY** y seleccione la carpeta que contiene `Presets` y `Samples`.
+4. Pulse **RESCAN** y haga clic en un preset para cargarlo sin reiniciar FL Studio.
+5. Toque el teclado MIDI. En **LOOPS**, el bucle sigue el tempo del proyecto.
+6. Use **NEW PRESET**, edite los controles y pulse **SAVE PRESET** o **SAVE AS**.
+7. **ADD SAMPLE** copia un archivo de audio a `Samples/Custom` y lo asocia al preset.
+8. **IMPORT NKA** e **IMPORT FOLDER** incorporan presets a la biblioteca. Los samples disponibles se copian a `Samples/Imported` y las rutas se actualizan.
+
+WAV y AIFF se cargan mediante JUCE. También se registran los formatos básicos disponibles en la compilación de JUCE, como FLAC, OGG o MP3 según la plataforma.
+
+Los formatos `.NKI`, `.NKSN` y `.NCW` se identifican como tipos separados, pero **no se declara compatibilidad con ellos**: su lectura propietaria no está implementada.
+
+## Formato NKA
+
+Ejemplo conceptual y válido:
+
+```json
+{
+  "format": "M35_NKA",
+  "version": 1,
+  "name": "Etherium",
+  "category": "Ambient",
+  "author": "M35",
+  "engine": "LOOPS",
+  "playback": "LOOP",
+  "samples": [
+    {
+      "file": "Samples/Atmosphere/etherium.wav",
+      "root_note": 60,
+      "volume": 0.82,
+      "loop": true
+    }
+  ],
+  "effects": {
+    "reverb": 0.55,
+    "delay": 0.25,
+    "chorus": 0.18
+  },
+  "envelope": {
+    "attack": 0.4,
+    "decay": 0.5,
+    "sustain": 0.75,
+    "release": 1.8
+  }
+}
+```
+
+El esquema completo, incluidos `slices`, `midi_mapping`, rangos y resolución de rutas, está en `docs/NKA_FORMAT.md`.
+
+## Arquitectura y tiempo real
+
+- `src/Core/`: JSON, presets, bibliotecas y motor de audio sin dependencia de JUCE.
+- `src/Plugin/`: procesador JUCE, carga asíncrona de samples, estado del host y editor.
+- Las voces tienen capacidad fija de 64 y `processBlock` no realiza E/S de disco.
+- El cargador trabaja en un hilo secundario y publica runtimes inmutables con `std::atomic<std::shared_ptr>`.
+- Las solicitudes de carga obsoletas se descartan para evitar condiciones de carrera.
+- Cada archivo tiene un límite defensivo de 20 millones de frames para evitar asignaciones provocadas por cabeceras corruptas.
+- El time-stretch usa granos solapados cuando el factor se aleja de 1.0; no es un phase-vocoder offline.
+- En `low_pass` y `high_pass`, 0 significa bypass y 1 significa filtrado máximo.
+
+## Pruebas y assets de demostración
+
+```bash
+ctest --test-dir build-core --output-on-failure
+python3 tools/generate_demo_assets.py
+```
+
+Las pruebas cubren JSON/NKA y números no finitos, bibliotecas, favoritos, importación, rutas entre bibliotecas y fuera de registros, los tres motores, release, estéreo, conversión de sample rate, EQ, time-stretch granular y samples ausentes. También comprueban que los presets incluidos encuentran sus samples. Además de CTest, el núcleo se puede ejecutar con AddressSanitizer y UndefinedBehaviorSanitizer.
+
+Se incluyen 9 presets y 8 samples sintetizados originales. El script generador no descarga ni utiliza grabaciones de terceros.
+
+## Instalador Windows
+
+Después de compilar en Windows, consulte `installer/Windows/README.md`. El script Inno Setup genera `dist/M35-Vocal-Engine-Setup-Win64.exe` con el VST3, presets, samples y documentación. El script fuente está incluido; el `.exe` se genera localmente.
+
+## Terceros
+
+JUCE 8.0.9 se obtiene mediante FetchContent e incluye las cabeceras del VST3 SDK en su distribución. Revise `THIRD_PARTY.md` y las licencias de JUCE y Steinberg antes de redistribuir. El plugin no contiene analítica ni requiere servicios externos en tiempo de ejecución.

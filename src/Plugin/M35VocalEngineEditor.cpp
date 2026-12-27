@@ -1,0 +1,804 @@
+#include "M35VocalEngineEditor.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <sstream>
+#include <stdexcept>
+#include <utility>
+
+namespace
+{
+
+const juce::Colour backgroundColour (0xff090b12);
+const juce::Colour panelColour (0xff151925);
+const juce::Colour panelLightColour (0xff202636);
+const juce::Colour violetColour (0xffa678ff);
+const juce::Colour blueColour (0xff55c7f3);
+const juce::Colour textColour (0xffe7e9f4);
+const juce::Colour mutedColour (0xff9299ad);
+
+std::filesystem::path fromJuceFile (const juce::File& file)
+{
+    return std::filesystem::path (file.getFullPathName().toStdString());
+}
+
+std::string mappingToString (const std::map<int, int>& mapping)
+{
+    std::ostringstream stream;
+    for (const auto& [note, slice] : mapping) stream << note << '=' << slice << '\n';
+    return stream.str();
+}
+
+std::map<int, int> mappingFromString (const juce::String& text)
+{
+    std::map<int, int> result;
+    std::istringstream stream (text.toStdString());
+    std::string line;
+    while (std::getline (stream, line))
+    {
+        const auto first = line.find_first_not_of (" \t\r");
+        if (first == std::string::npos || line[first] == '#') continue;
+        const auto last = line.find_last_not_of (" \t\r");
+        line = line.substr (first, last - first + 1);
+        const auto separator = line.find ('=');
+        if (separator == std::string::npos) throw std::invalid_argument ("Invalid MIDI mapping line: " + line);
+        const auto note = std::stoi (line.substr (0, separator));
+        const auto slice = std::stoi (line.substr (separator + 1));
+        if (note < 0 || note > 127 || slice < 0) throw std::invalid_argument ("MIDI mapping is out of range");
+        result[note] = slice;
+    }
+    return result;
+}
+
+std::filesystem::path uniqueAudioDestination (const std::filesystem::path& directory,
+                                               const std::filesystem::path& filename)
+{
+    auto candidate = directory / filename;
+    for (int index = 2; std::filesystem::exists (candidate) && index < 10000; ++index)
+        candidate = directory / (filename.stem().string() + " " + std::to_string (index) + filename.extension().string());
+    return candidate;
+}
+
+} // namespace
+
+M35LookAndFeel::M35LookAndFeel()
+{
+    setColour (juce::TextButton::buttonColourId, panelLightColour);
+    setColour (juce::TextButton::buttonOnColourId, violetColour);
+    setColour (juce::TextButton::textColourOnId, backgroundColour);
+    setColour (juce::TextButton::textColourOffId, textColour);
+    setColour (juce::ToggleButton::textColourId, textColour);
+    setColour (juce::ToggleButton::tickColourId, violetColour);
+    setColour (juce::ToggleButton::tickDisabledColourId, mutedColour);
+    setColour (juce::TextEditor::backgroundColourId, panelColour);
+    setColour (juce::TextEditor::textColourId, textColour);
+    setColour (juce::TextEditor::highlightColourId, violetColour);
+    setColour (juce::TextEditor::highlightedTextColourId, backgroundColour);
+    setColour (juce::ComboBox::backgroundColourId, panelColour);
+    setColour (juce::ComboBox::textColourId, textColour);
+    setColour (juce::ComboBox::outlineColourId, panelLightColour);
+    setColour (juce::Label::textColourId, textColour);
+    setColour (juce::ListBox::backgroundColourId, panelColour);
+    setColour (juce::ListBox::textColourId, textColour);
+    setColour (juce::Slider::thumbColourId, violetColour);
+    setColour (juce::Slider::trackColourId, blueColour);
+    setColour (juce::Slider::textBoxTextColourId, textColour);
+    setColour (juce::Slider::textBoxBackgroundColourId, panelColour);
+    setColour (juce::Slider::textBoxOutlineColourId, panelLightColour);
+}
+
+void M35LookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
+                                        float sliderPos, const float rotaryStartAngle,
+                                        const float rotaryEndAngle, juce::Slider&)
+{
+    auto bounds = juce::Rectangle<float> (static_cast<float> (x), static_cast<float> (y),
+                                          static_cast<float> (width), static_cast<float> (height)).reduced (10.0f);
+    const auto radius = juce::jmin (bounds.getWidth(), bounds.getHeight()) * 0.5f;
+    if (radius <= 2.0f) return;
+    const auto centreX = bounds.getCentreX();
+    const auto centreY = bounds.getCentreY();
+    juce::Path track;
+    track.addCentredArc (centreX, centreY, radius, radius, 0.0f, rotaryStartAngle, rotaryEndAngle, true);
+    g.setColour (panelLightColour);
+    g.strokePath (track, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    juce::Path value;
+    value.addCentredArc (centreX, centreY, radius, radius, 0.0f, rotaryStartAngle,
+                         rotaryStartAngle + (rotaryEndAngle - rotaryStartAngle) * sliderPos, true);
+    g.setColour (violetColour);
+    g.strokePath (value, juce::PathStrokeType (3.0f, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    const auto angle = rotaryStartAngle + (rotaryEndAngle - rotaryStartAngle) * sliderPos;
+    g.setColour (blueColour);
+    g.fillEllipse (centreX + std::cos (angle) * radius - 3.0f,
+                   centreY + std::sin (angle) * radius - 3.0f, 6.0f, 6.0f);
+}
+
+void M35WaveformView::setPeaks (std::vector<float> newPeaks)
+{
+    peaks = std::move (newPeaks);
+    repaint();
+}
+
+void M35WaveformView::paint (juce::Graphics& g)
+{
+    g.fillAll (juce::Colour (0xff0c101b));
+    g.setColour (panelLightColour);
+    for (int i = 1; i < 4; ++i)
+    {
+        const auto y = getHeight() * i / 4;
+        g.drawLine (0.0f, static_cast<float> (y), static_cast<float> (getWidth()), static_cast<float> (y));
+    }
+    const auto middle = getHeight() * 0.5f;
+    g.setColour (mutedColour.withAlpha (0.35f));
+    g.drawLine (0.0f, middle, static_cast<float> (getWidth()), middle);
+    if (peaks.empty())
+    {
+        g.setColour (mutedColour);
+        g.setFont (14.0f);
+        g.drawText ("NO SAMPLE LOADED", getLocalBounds(), juce::Justification::centred);
+        return;
+    }
+    const auto count = static_cast<int> (peaks.size());
+    const auto width = getWidth();
+    for (int x = 0; x < width; ++x)
+    {
+        const auto index = juce::jlimit (0, count - 1, x * count / juce::jmax (1, width));
+        const auto peak = juce::jlimit (0.0f, 1.0f, peaks[static_cast<std::size_t> (index)]);
+        const auto amplitude = peak * (getHeight() * 0.46f);
+        g.setColour (x % 3 == 0 ? blueColour : violetColour);
+        g.drawLine (static_cast<float> (x), middle - amplitude,
+                    static_cast<float> (x), middle + amplitude, 1.0f);
+    }
+}
+
+M35VocalEngineEditor::M35VocalEngineEditor (M35VocalEngineProcessor& processorToUse)
+    : juce::AudioProcessorEditor (processorToUse), processor (processorToUse)
+{
+    setLookAndFeel (&lookAndFeel);
+    setSize (1400, 900);
+
+    for (auto* label : { &browserTitle, &centerTitle, &effectsTitle })
+    {
+        label->setFont (juce::FontOptions (13.0f, juce::Font::bold));
+        label->setColour (juce::Label::textColourId, blueColour);
+        addAndMakeVisible (*label);
+    }
+    infoLabel.setJustificationType (juce::Justification::topLeft);
+    infoLabel.setFont (juce::FontOptions (12.0f));
+    infoLabel.setColour (juce::Label::textColourId, mutedColour);
+    addAndMakeVisible (infoLabel);
+    statusLabel.setFont (juce::FontOptions (11.0f));
+    statusLabel.setColour (juce::Label::textColourId, mutedColour);
+    statusLabel.setJustificationType (juce::Justification::right);
+    addAndMakeVisible (statusLabel);
+
+    searchEditor.setTooltip ("Search presets by name or description");
+    searchEditor.setTextToShowWhenEmpty ("Search presets...", mutedColour);
+    addAndMakeVisible (searchEditor);
+    nameEditor.setTooltip ("Preset name");
+    addAndMakeVisible (nameEditor);
+    descriptionEditor.setMultiLine (true);
+    descriptionEditor.setReturnKeyStartsNewLine (true);
+    descriptionEditor.setTooltip ("Preset description");
+    addAndMakeVisible (descriptionEditor);
+    categoryNameEditor.setTooltip ("Category used by NEW CATEGORY and when saving");
+    addAndMakeVisible (categoryNameEditor);
+    midiMappingEditor.setTooltip ("MIDI mapping: one note=slice per line, for example 60=0 or 62=1");
+    midiMappingEditor.setMultiLine (true);
+    midiMappingEditor.setReturnKeyStartsNewLine (true);
+    addAndMakeVisible (midiMappingEditor);
+
+    categoryBox.addItem ("All categories", 1);
+    addAndMakeVisible (categoryBox);
+    engineBox.addItem ("NOTES", 1);
+    engineBox.addItem ("SLICES", 2);
+    engineBox.addItem ("LOOPS", 3);
+    addAndMakeVisible (engineBox);
+    playbackBox.addItem ("ONE SHOT", 1);
+    playbackBox.addItem ("LOOP", 2);
+    playbackBox.addItem ("GATED", 3);
+    addAndMakeVisible (playbackBox);
+    addAndMakeVisible (sampleBox);
+
+    presetList.setModel (this);
+    presetList.setRowHeight (43);
+    presetList.setColour (juce::ListBox::backgroundColourId, panelColour);
+    addAndMakeVisible (presetList);
+    addAndMakeVisible (waveform);
+
+    for (auto* button : { &rescanButton, &importButton, &importFolderButton, &libraryButton,
+                          &newCategoryButton, &favoriteButton, &deletePresetButton, &newPresetButton,
+                          &savePresetButton, &saveAsButton, &duplicateButton, &deleteButton,
+                          &addSampleButton, &removeSampleButton })
+    {
+        button->setColour (juce::TextButton::buttonColourId, panelLightColour);
+        button->setColour (juce::TextButton::textColourOffId, textColour);
+        addAndMakeVisible (*button);
+    }
+    addAndMakeVisible (favoritesOnlyButton);
+    addAndMakeVisible (reverseButton);
+    addAndMakeVisible (loopButton);
+
+    addControl ("attack", "ATTACK");
+    addControl ("decay", "DECAY");
+    addControl ("sustain", "SUSTAIN");
+    addControl ("release", "RELEASE");
+    addControl ("root_note", "ROOT NOTE");
+    addControl ("sample_volume", "VOLUME");
+    addControl ("sample_pitch", "PITCH");
+    addControl ("sample_pan", "PAN");
+    for (const auto& [id, name] : std::vector<std::pair<std::string, juce::String>> {
+             { "reverb", "REVERB" }, { "delay", "DELAY" }, { "chorus", "CHORUS" },
+             { "phaser", "PHASER" }, { "flanger", "FLANGER" }, { "distortion", "DISTORTION" },
+             { "eq_low", "LOW EQ" }, { "eq_mid", "MID EQ" }, { "eq_high", "HIGH EQ" },
+             { "low_pass", "LOW PASS" }, { "high_pass", "HIGH PASS" }, { "compressor", "COMPRESSOR" } })
+        addControl (id, name);
+    addControl ("master_volume", "MASTER", true);
+    addControl ("pitch_shift", "PITCH SHIFT", true);
+    addControl ("time_stretch", "TIME STRETCH", true);
+    addControl ("start", "START", true);
+    addControl ("end", "END", true);
+    addControl ("loop_beats", "LOOP BEATS", true);
+    addControl ("slice_count", "SLICES", true);
+
+    comboAttachments["engine"] = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
+        processor.apvts, "engine", engineBox);
+    comboAttachments["playback"] = std::make_unique<juce::AudioProcessorValueTreeState::ComboBoxAttachment> (
+        processor.apvts, "playback", playbackBox);
+    buttonAttachments["reverse"] = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+        processor.apvts, "reverse", reverseButton);
+    buttonAttachments["loop"] = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (
+        processor.apvts, "loop", loopButton);
+
+    searchEditor.onTextChange = [this] { if (! updating) refreshBrowser(); };
+    categoryBox.onChange = [this] { if (! updating) refreshBrowser(); };
+    favoritesOnlyButton.onClick = [this] { if (! updating) refreshBrowser(); };
+    sampleBox.onChange = [this]
+    {
+        if (updating || sampleBox.getSelectedId() <= 0) return;
+        processor.setSelectedSample (sampleBox.getSelectedId() - 1);
+        waveform.setPeaks (processor.getWaveformPeaks (160));
+    };
+    rescanButton.onClick = [this]
+    {
+        processor.rescanLibrary();
+        refreshAfterLibraryChange();
+    };
+    libraryButton.onClick = [this]
+    {
+        fileChooser = std::make_unique<juce::FileChooser> ("Select an M35 library folder");
+        juce::Component::SafePointer<M35VocalEngineEditor> safeThis (this);
+        fileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+            [safeThis] (const juce::FileChooser& chooser)
+            {
+                if (auto* self = safeThis.getComponent(); self != nullptr && chooser.getResult() != juce::File())
+                {
+                    if (self->processor.addLibraryRoot (chooser.getResult().getFullPathName()))
+                    {
+                        self->activeLibraryRoot = chooser.getResult().getFullPathName();
+                        self->refreshAfterLibraryChange();
+                    }
+                    else self->showError ("Could not add the selected library");
+                }
+            });
+    };
+    importButton.onClick = [this]
+    {
+        fileChooser = std::make_unique<juce::FileChooser> ("Import NKA preset", juce::File(), "*.nka");
+        juce::Component::SafePointer<M35VocalEngineEditor> safeThis (this);
+        fileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+            [safeThis] (const juce::FileChooser& chooser)
+            {
+                auto* self = safeThis.getComponent();
+                if (self == nullptr || chooser.getResults().isEmpty()) return;
+                try
+                {
+                    const auto imported = self->processor.getLibrary().importFile (
+                        fromJuceFile (chooser.getResult()), self->importRoot().toStdString(), "Custom");
+                    self->processor.loadPresetFile (imported);
+                    self->refreshAfterLibraryChange();
+                }
+                catch (const std::exception& error) { self->showError (error.what()); }
+            });
+    };
+    importFolderButton.onClick = [this]
+    {
+        fileChooser = std::make_unique<juce::FileChooser> ("Import a folder of NKA presets");
+        juce::Component::SafePointer<M35VocalEngineEditor> safeThis (this);
+        fileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectDirectories,
+            [safeThis] (const juce::FileChooser& chooser)
+            {
+                auto* self = safeThis.getComponent();
+                if (self == nullptr || chooser.getResult() == juce::File()) return;
+                try
+                {
+                    const auto imported = self->processor.getLibrary().importFolder (
+                        fromJuceFile (chooser.getResult()), self->importRoot().toStdString(), "");
+                    if (! imported.empty()) self->processor.loadPresetFile (imported.front());
+                    self->refreshAfterLibraryChange();
+                }
+                catch (const std::exception& error) { self->showError (error.what()); }
+            });
+    };
+    newCategoryButton.onClick = [this]
+    {
+        try
+        {
+            const auto name = categoryNameEditor.getText().trim();
+            if (name.isEmpty()) { showError ("Enter a category name first"); return; }
+            processor.getLibrary().createCategory (importRoot().toStdString(), name.toStdString());
+            refreshAfterLibraryChange();
+        }
+        catch (const std::exception& error) { showError (error.what()); }
+    };
+    favoriteButton.onClick = [this]
+    {
+        if (selectedRow < 0 || selectedRow >= static_cast<int> (visibleEntries.size())) return;
+        const auto path = visibleEntries[static_cast<std::size_t> (selectedRow)].path;
+        const auto favorite = ! visibleEntries[static_cast<std::size_t> (selectedRow)].favorite;
+        processor.getLibrary().setFavorite (path, favorite);
+        refreshBrowser();
+    };
+
+    newPresetButton.onClick = [this]
+    {
+        processor.newPreset();
+        refreshBrowser();
+    };
+    savePresetButton.onClick = [this]
+    {
+        if (! syncPresetFromEditor()) return;
+        if (processor.savePreset (preset).empty()) showError (processor.getLastError());
+        else refreshAfterLibraryChange();
+    };
+    saveAsButton.onClick = [this]
+    {
+        if (! syncPresetFromEditor()) return;
+        fileChooser = std::make_unique<juce::FileChooser> ("Save preset as", juce::File ("Preset.nka"), "*.nka");
+        juce::Component::SafePointer<M35VocalEngineEditor> safeThis (this);
+        fileChooser->launchAsync (juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles,
+            [safeThis] (const juce::FileChooser& chooser)
+            {
+                auto* self = safeThis.getComponent();
+                if (self == nullptr || chooser.getResult() == juce::File()) return;
+                auto path = fromJuceFile (chooser.getResult());
+                if (path.extension().empty()) path.replace_extension (".nka");
+                if (self->processor.savePreset (self->preset, path).empty()) self->showError (self->processor.getLastError());
+                else self->refreshAfterLibraryChange();
+            });
+    };
+    duplicateButton.onClick = [this]
+    {
+        if (! processor.duplicateCurrentPreset().empty()) refreshAfterLibraryChange();
+        else showError (processor.getLastError());
+    };
+    auto confirmDelete = [this]
+    {
+        auto path = processor.getCurrentPresetPath();
+        if (selectedRow >= 0 && selectedRow < static_cast<int> (visibleEntries.size()))
+            path = visibleEntries[static_cast<std::size_t> (selectedRow)].path;
+        if (path.empty()) return;
+        juce::Component::SafePointer<M35VocalEngineEditor> safeThis (this);
+        juce::AlertWindow::showYesNoCancelBox (juce::AlertWindow::WarningIcon,
+            "Delete preset", "Delete this NKA file? Samples will not be deleted.",
+            "Delete", "Cancel", juce::String(), this,
+            juce::ModalCallbackFunction::create ([safeThis, path] (int answer)
+            {
+                auto* self = safeThis.getComponent();
+                if (self == nullptr || answer != 1) return;
+                if (path == self->processor.getCurrentPresetPath()) self->processor.deleteCurrentPreset();
+                else
+                {
+                    self->processor.getLibrary().deletePreset (path);
+                    self->processor.rescanLibrary();
+                }
+                self->refreshAfterLibraryChange();
+            }));
+    };
+    deleteButton.onClick = confirmDelete;
+    deletePresetButton.onClick = confirmDelete;
+
+    addSampleButton.onClick = [this]
+    {
+        if (! syncPresetFromEditor()) return;
+        fileChooser = std::make_unique<juce::FileChooser> ("Add an audio sample",
+            juce::File(), "*.wav;*.aif;*.aiff;*.flac;*.ogg;*.mp3");
+        juce::Component::SafePointer<M35VocalEngineEditor> safeThis (this);
+        fileChooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+            [safeThis] (const juce::FileChooser& chooser)
+            {
+                auto* self = safeThis.getComponent();
+                if (self == nullptr || chooser.getResult() == juce::File()) return;
+                try
+                {
+                    if (! self->syncPresetFromEditor()) return;
+                    const auto source = fromJuceFile (chooser.getResult());
+                    const auto root = std::filesystem::path (self->importRoot().toStdString());
+                    const auto directory = root / "Samples" / "Custom";
+                    std::filesystem::create_directories (directory);
+                    const auto destination = uniqueAudioDestination (directory, source.filename());
+                    std::filesystem::copy_file (source, destination, std::filesystem::copy_options::none);
+                    m35::SampleSpec sample;
+                    sample.file = "Samples/Custom/" + destination.filename().string();
+                    sample.root_note = 60;
+                    sample.volume = 1.0f;
+                    sample.end = 1.0f;
+                    self->preset.samples.push_back (sample);
+                    self->processor.loadPresetData (self->preset);
+                    self->processor.setSelectedSample (static_cast<int> (self->preset.samples.size() - 1));
+                    self->refreshPreset (self->processor.getCurrentPreset());
+                    self->refreshBrowser();
+                }
+                catch (const std::exception& error) { self->showError (error.what()); }
+            });
+    };
+    removeSampleButton.onClick = [this]
+    {
+        if (! syncPresetFromEditor()) return;
+        const auto selected = processor.getSelectedSample();
+        if (selected < 0 || selected >= static_cast<int> (preset.samples.size())) return;
+        preset.samples.erase (preset.samples.begin() + selected);
+        processor.loadPresetData (preset);
+        processor.setSelectedSample (juce::jlimit (0, juce::jmax (0, static_cast<int> (preset.samples.size()) - 1), selected));
+        refreshPreset (processor.getCurrentPreset());
+        refreshBrowser();
+    };
+
+    juce::Component::SafePointer<M35VocalEngineEditor> safeThis (this);
+    processor.setPresetChangedCallback ([safeThis] (const m35::Preset& changed)
+    {
+        if (auto* self = safeThis.getComponent(); self != nullptr) self->refreshPreset (changed);
+    });
+    refreshBrowser();
+    refreshPreset (processor.getCurrentPreset());
+    startTimerHz (2);
+}
+
+M35VocalEngineEditor::~M35VocalEngineEditor()
+{
+    stopTimer();
+    processor.setPresetChangedCallback (nullptr);
+    setLookAndFeel (nullptr);
+}
+
+juce::Label& M35VocalEngineEditor::addLabel (juce::Label& label)
+{
+    addAndMakeVisible (label);
+    return label;
+}
+
+juce::Slider& M35VocalEngineEditor::addControl (const std::string& id, const juce::String& name, bool linear)
+{
+    auto control = std::make_unique<Control>();
+    control->slider.setSliderStyle (linear ? juce::Slider::LinearHorizontal : juce::Slider::RotaryHorizontalVerticalDrag);
+    control->slider.setTextBoxStyle (linear ? juce::Slider::TextBoxRight : juce::Slider::TextBoxBelow,
+                                     false, linear ? 62 : 52, 18);
+    control->slider.setTooltip (name);
+    control->label.setText (name, juce::dontSendNotification);
+    control->label.setJustificationType (juce::Justification::centred);
+    control->label.setFont (juce::FontOptions (10.0f));
+    control->label.setColour (juce::Label::textColourId, mutedColour);
+    addAndMakeVisible (control->slider);
+    addAndMakeVisible (control->label);
+    auto& result = control->slider;
+    controls[id] = std::move (control);
+    sliderAttachments[id] = std::make_unique<juce::AudioProcessorValueTreeState::SliderAttachment> (
+        processor.apvts, id, result);
+    return result;
+}
+
+double M35VocalEngineEditor::controlValue (const std::string& id) const
+{
+    const auto found = controls.find (id);
+    return found == controls.end() ? 0.0 : found->second->slider.getValue();
+}
+
+void M35VocalEngineEditor::layoutControl (const std::string& id, juce::Rectangle<int> bounds)
+{
+    const auto found = controls.find (id);
+    if (found == controls.end()) return;
+    auto& control = *found->second;
+    control.label.setBounds (bounds.removeFromTop (16));
+    control.slider.setBounds (bounds);
+}
+
+void M35VocalEngineEditor::refreshBrowser()
+{
+    juce::ScopedValueSetter<bool> guard (updating, true);
+    const auto categories = processor.getLibrary().categories();
+    const auto previousCategory = categoryBox.getText();
+    categoryBox.clear();
+    categoryBox.addItem ("All categories", 1);
+    int id = 2;
+    juce::String selectedId = "1";
+    for (const auto& category : categories)
+    {
+        categoryBox.addItem (category, id);
+        if (category == previousCategory) selectedId = juce::String (id);
+        ++id;
+    }
+    categoryBox.setSelectedId (selectedId.getIntValue(), juce::dontSendNotification);
+
+    const auto category = categoryBox.getSelectedId() == 1 ? juce::String() : categoryBox.getText();
+    visibleEntries = processor.getLibrary().query (searchEditor.getText().toStdString(),
+                                                   category.toStdString(), favoritesOnlyButton.getToggleState());
+    selectedRow = -1;
+    const auto currentPath = processor.getCurrentPresetPath();
+    for (std::size_t i = 0; i < visibleEntries.size(); ++i)
+        if (visibleEntries[i].path == currentPath) { selectedRow = static_cast<int> (i); break; }
+    presetList.updateContent();
+    if (selectedRow >= 0) presetList.selectRow (selectedRow);
+    presetList.repaint();
+}
+
+void M35VocalEngineEditor::refreshPreset (const m35::Preset& changed)
+{
+    juce::ScopedValueSetter<bool> guard (updating, true);
+    preset = changed;
+    if (! changed.library_root.empty()) activeLibraryRoot = juce::String::fromUTF8 (changed.library_root.string().c_str());
+    nameEditor.setText (changed.name, juce::dontSendNotification);
+    descriptionEditor.setText (changed.description, juce::dontSendNotification);
+    categoryNameEditor.setText (changed.category, juce::dontSendNotification);
+    midiMappingEditor.setText (juce::String (mappingToString (changed.midi_mapping)), juce::dontSendNotification);
+    engineBox.setSelectedItemIndex (static_cast<int> (changed.engine), juce::dontSendNotification);
+    playbackBox.setSelectedItemIndex (static_cast<int> (changed.playback), juce::dontSendNotification);
+    sampleBox.clear();
+    if (changed.samples.empty()) sampleBox.addItem ("No samples", 1);
+    else
+    {
+        for (std::size_t i = 0; i < changed.samples.size(); ++i)
+            sampleBox.addItem (juce::String::fromUTF8 (changed.samples[i].file.c_str()), static_cast<int> (i + 1));
+    }
+    const auto selected = processor.getSelectedSample();
+    const auto hasSelectedSample = selected >= 0 && selected < static_cast<int> (changed.samples.size());
+    sampleBox.setSelectedId (selected + 1, juce::dontSendNotification);
+    sampleBox.setEnabled (! changed.samples.empty());
+    reverseButton.setToggleState (hasSelectedSample ? changed.samples[static_cast<std::size_t> (selected)].reverse : false,
+                                  juce::dontSendNotification);
+    loopButton.setToggleState (hasSelectedSample ? changed.samples[static_cast<std::size_t> (selected)].loop : false,
+                               juce::dontSendNotification);
+    infoLabel.setText (juce::String (changed.description) + "\n" + juce::String (changed.samples.size()) + " layer(s)  |  "
+                       + juce::String::fromUTF8 (changed.category.c_str()), juce::dontSendNotification);
+    statusLabel.setText (processor.getLastError().isNotEmpty() ? processor.getLastError()
+                       : juce::String::fromUTF8 (processor.getCurrentPresetPath().string().c_str()), juce::dontSendNotification);
+    waveform.setPeaks (processor.getWaveformPeaks (160));
+}
+
+bool M35VocalEngineEditor::syncPresetFromEditor()
+{
+    try { preset.midi_mapping = mappingFromString (midiMappingEditor.getText()); }
+    catch (const std::exception& error) { showError (error.what()); return false; }
+    preset.name = nameEditor.getText().trim().isEmpty() ? "Untitled" : nameEditor.getText().trim().toStdString();
+    preset.category = categoryNameEditor.getText().trim().isEmpty() ? "Custom" : categoryNameEditor.getText().trim().toStdString();
+    preset.description = descriptionEditor.getText().toStdString();
+    preset.engine = static_cast<m35::EngineMode> (juce::jlimit (0, 2, engineBox.getSelectedItemIndex()));
+    preset.playback = static_cast<m35::PlaybackMode> (juce::jlimit (0, 2, playbackBox.getSelectedItemIndex()));
+    preset.master_volume = static_cast<float> (controlValue ("master_volume"));
+    preset.pitch_shift = static_cast<float> (controlValue ("pitch_shift"));
+    preset.time_stretch = static_cast<float> (controlValue ("time_stretch"));
+    preset.envelope = { static_cast<float> (controlValue ("attack")), static_cast<float> (controlValue ("decay")),
+                        static_cast<float> (controlValue ("sustain")), static_cast<float> (controlValue ("release")) };
+    preset.effects.reverb = static_cast<float> (controlValue ("reverb"));
+    preset.effects.delay = static_cast<float> (controlValue ("delay"));
+    preset.effects.chorus = static_cast<float> (controlValue ("chorus"));
+    preset.effects.phaser = static_cast<float> (controlValue ("phaser"));
+    preset.effects.flanger = static_cast<float> (controlValue ("flanger"));
+    preset.effects.distortion = static_cast<float> (controlValue ("distortion"));
+    preset.effects.eq_low = static_cast<float> (controlValue ("eq_low"));
+    preset.effects.eq_mid = static_cast<float> (controlValue ("eq_mid"));
+    preset.effects.eq_high = static_cast<float> (controlValue ("eq_high"));
+    preset.effects.low_pass = static_cast<float> (controlValue ("low_pass"));
+    preset.effects.high_pass = static_cast<float> (controlValue ("high_pass"));
+    preset.effects.compressor = static_cast<float> (controlValue ("compressor"));
+    preset.loop_beats = static_cast<float> (controlValue ("loop_beats"));
+    preset.slice_count = juce::roundToInt (controlValue ("slice_count"));
+    const auto selected = processor.getSelectedSample();
+    if (selected >= 0 && selected < static_cast<int> (preset.samples.size()))
+    {
+        auto& sample = preset.samples[static_cast<std::size_t> (selected)];
+        sample.root_note = juce::roundToInt (controlValue ("root_note"));
+        sample.volume = static_cast<float> (controlValue ("sample_volume"));
+        sample.pitch = static_cast<float> (controlValue ("sample_pitch"));
+        sample.pan = static_cast<float> (controlValue ("sample_pan"));
+        sample.start = static_cast<float> (controlValue ("start"));
+        sample.end = static_cast<float> (controlValue ("end"));
+        sample.reverse = reverseButton.getToggleState();
+        sample.loop = loopButton.getToggleState();
+    }
+    if (selectedRow >= 0 && selectedRow < static_cast<int> (visibleEntries.size()))
+        preset.favorite = visibleEntries[static_cast<std::size_t> (selectedRow)].favorite;
+    preset.source_path = processor.getCurrentPresetPath();
+    if (preset.library_root.empty() && preset.source_path.empty() && activeLibraryRoot.isNotEmpty())
+        preset.library_root = std::filesystem::path (activeLibraryRoot.toStdString());
+    return true;
+}
+
+void M35VocalEngineEditor::selectRow (int row)
+{
+    if (updating || row < 0 || row >= static_cast<int> (visibleEntries.size())) return;
+    selectedRow = row;
+    presetList.selectRow (row);
+    processor.loadPresetFile (visibleEntries[static_cast<std::size_t> (row)].path);
+    refreshBrowser();
+}
+
+void M35VocalEngineEditor::refreshAfterLibraryChange()
+{
+    refreshBrowser();
+    refreshPreset (processor.getCurrentPreset());
+}
+
+juce::String M35VocalEngineEditor::importRoot() const
+{
+    if (activeLibraryRoot.isNotEmpty() && juce::File (activeLibraryRoot).isDirectory()) return activeLibraryRoot;
+    const auto roots = processor.getLibrary().getRoots();
+    if (! roots.empty()) return juce::String::fromUTF8 (roots.front().string().c_str());
+    const auto current = processor.getCurrentPreset();
+    if (! current.library_root.empty()) return juce::String::fromUTF8 (current.library_root.string().c_str());
+    auto folder = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("M35 Vocal Engine");
+    folder.createDirectory();
+    return folder.getFullPathName();
+}
+
+void M35VocalEngineEditor::showError (const juce::String& message)
+{
+    statusLabel.setText (message, juce::dontSendNotification);
+    DBG (message);
+}
+
+void M35VocalEngineEditor::paintListBoxItem (int row, juce::Graphics& g, int width, int height, bool rowIsSelected)
+{
+    if (row < 0 || row >= static_cast<int> (visibleEntries.size())) return;
+    const auto& entry = visibleEntries[static_cast<std::size_t> (row)];
+    if (rowIsSelected) g.fillAll (violetColour.withAlpha (0.24f));
+    else if (row % 2 == 0) g.fillAll (panelLightColour.withAlpha (0.35f));
+    g.setColour (rowIsSelected ? textColour : mutedColour);
+    g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
+    g.drawText (juce::String::fromUTF8 (entry.preset.name.c_str()), 8, 3, width - 48, 20, juce::Justification::left);
+    g.setFont (juce::FontOptions (11.0f));
+    g.drawText (juce::String::fromUTF8 (entry.preset.category.c_str()), 8, 23, width - 48, 16, juce::Justification::left);
+    if (entry.favorite)
+    {
+        g.setColour (violetColour);
+        g.drawText ("FAV", width - 38, 12, 32, 18, juce::Justification::centred);
+    }
+    (void) height;
+}
+
+void M35VocalEngineEditor::timerCallback()
+{
+    if (updating) return;
+    waveform.setPeaks (processor.getWaveformPeaks (160));
+    const auto error = processor.getLastError();
+    if (error.isNotEmpty()) statusLabel.setText (error, juce::dontSendNotification);
+}
+
+void M35VocalEngineEditor::paint (juce::Graphics& g)
+{
+    g.fillAll (backgroundColour);
+    g.setColour (panelColour);
+    g.fillRoundedRectangle (browserBounds.toFloat(), 8.0f);
+    g.fillRoundedRectangle (centerBounds.toFloat(), 8.0f);
+    g.fillRoundedRectangle (effectsBounds.toFloat(), 8.0f);
+    g.fillRoundedRectangle (footerBounds.toFloat(), 8.0f);
+    g.setColour (violetColour);
+    g.setFont (juce::FontOptions (20.0f, juce::Font::bold));
+    g.drawText ("M35  //  VOCAL ENGINE", 18, 5, 360, 28, juce::Justification::left);
+    g.setColour (panelLightColour);
+    g.drawLine (12.0f, 38.0f, getWidth() - 12.0f, 38.0f, 1.0f);
+}
+
+void M35VocalEngineEditor::resized()
+{
+    auto area = getLocalBounds().reduced (10);
+    area.removeFromTop (42);
+    footerBounds = area.removeFromBottom (142);
+    area.removeFromBottom (8);
+    browserBounds = area.removeFromLeft (260);
+    area.removeFromLeft (10);
+    effectsBounds = area.removeFromRight (300);
+    centerBounds = area;
+
+    auto statusArea = getLocalBounds().removeFromTop (38);
+    statusLabel.setBounds (statusArea.removeFromRight (520).reduced (4, 0));
+
+    auto browser = browserBounds.reduced (8);
+    browserTitle.setBounds (browser.removeFromTop (24));
+    searchEditor.setBounds (browser.removeFromTop (28));
+    browser.removeFromTop (4);
+    categoryBox.setBounds (browser.removeFromTop (28));
+    browser.removeFromTop (4);
+    auto browserButtons = browser.removeFromTop (28);
+    rescanButton.setBounds (browserButtons.removeFromLeft (72));
+    browserButtons.removeFromLeft (4);
+    importButton.setBounds (browserButtons.removeFromLeft (104));
+    browserButtons.removeFromLeft (4);
+    libraryButton.setBounds (browserButtons.removeFromLeft (72));
+    browser.removeFromTop (4);
+    auto importButtons = browser.removeFromTop (28);
+    importFolderButton.setBounds (importButtons.removeFromLeft (120));
+    importButtons.removeFromLeft (4);
+    newCategoryButton.setBounds (importButtons);
+    browser.removeFromTop (4);
+    auto browserBottom = browser.removeFromBottom (86);
+    browser = browser.withTrimmedBottom (4);
+    presetList.setBounds (browser);
+    infoLabel.setBounds (browserBottom.removeFromTop (42));
+    auto favoriteRow = browserBottom.removeFromTop (26);
+    favoriteButton.setBounds (favoriteRow.removeFromLeft (92));
+    favoriteRow.removeFromLeft (4);
+    deletePresetButton.setBounds (favoriteRow);
+    favoritesOnlyButton.setBounds (browserBottom.removeFromTop (22));
+    categoryNameEditor.setBounds (browserBottom.removeFromTop (26));
+
+    auto center = centerBounds.reduced (10);
+    centerTitle.setBounds (center.removeFromTop (24));
+    nameEditor.setBounds (center.removeFromTop (30));
+    center.removeFromTop (4);
+    descriptionEditor.setBounds (center.removeFromTop (42));
+    center.removeFromTop (4);
+    midiMappingEditor.setBounds (center.removeFromTop (42));
+    center.removeFromTop (4);
+    auto engineRow = center.removeFromTop (30);
+    engineBox.setBounds (engineRow.removeFromLeft (engineRow.getWidth() / 2).reduced (0, 0));
+    playbackBox.setBounds (engineRow);
+    center.removeFromTop (6);
+    waveform.setBounds (center.removeFromTop (140));
+    center.removeFromTop (6);
+    auto sampleSelectorRow = center.removeFromTop (28);
+    sampleBox.setBounds (sampleSelectorRow.removeFromLeft (sampleSelectorRow.getWidth() - 190));
+    sampleSelectorRow.removeFromLeft (4);
+    addSampleButton.setBounds (sampleSelectorRow.removeFromLeft (90));
+    sampleSelectorRow.removeFromLeft (4);
+    removeSampleButton.setBounds (sampleSelectorRow);
+    center.removeFromTop (6);
+    auto adsrRow = center.removeFromTop (82);
+    const auto adsrWidth = adsrRow.getWidth() / 4;
+    layoutControl ("attack", adsrRow.removeFromLeft (adsrWidth));
+    layoutControl ("decay", adsrRow.removeFromLeft (adsrWidth));
+    layoutControl ("sustain", adsrRow.removeFromLeft (adsrWidth));
+    layoutControl ("release", adsrRow);
+    center.removeFromTop (4);
+    auto sampleRow = center.removeFromTop (82);
+    const auto sampleWidth = sampleRow.getWidth() / 4;
+    layoutControl ("root_note", sampleRow.removeFromLeft (sampleWidth));
+    layoutControl ("sample_volume", sampleRow.removeFromLeft (sampleWidth));
+    layoutControl ("sample_pitch", sampleRow.removeFromLeft (sampleWidth));
+    layoutControl ("sample_pan", sampleRow.removeFromLeft (sampleWidth));
+    center.removeFromTop (4);
+    auto toggleRow = center.removeFromTop (26);
+    reverseButton.setBounds (toggleRow.removeFromLeft (100));
+    toggleRow.removeFromLeft( 6);
+    loopButton.setBounds (toggleRow.removeFromLeft (100));
+
+    auto effects = effectsBounds.reduced (8);
+    effectsTitle.setBounds (effects.removeFromTop (24));
+    effects.removeFromTop (4);
+    const std::vector<std::string> effectIds { "reverb", "delay", "chorus", "phaser", "flanger", "distortion",
+                                                "eq_low", "eq_mid", "eq_high", "low_pass", "high_pass", "compressor" };
+    const auto effectWidth = effects.getWidth() / 3;
+    const auto effectHeight = 82;
+    for (std::size_t i = 0; i < effectIds.size(); ++i)
+    {
+        const auto row = static_cast<int> (i / 3);
+        const auto column = static_cast<int> (i % 3);
+        layoutControl (effectIds[i], juce::Rectangle<int> (effects.getX() + column * effectWidth,
+                                                           effects.getY() + row * effectHeight,
+                                                           effectWidth, effectHeight));
+    }
+
+    auto footer = footerBounds.reduced (8);
+    auto saveRow = footer.removeFromTop (30);
+    const std::vector<juce::TextButton*> saveButtons { &newPresetButton, &savePresetButton, &saveAsButton,
+                                                        &duplicateButton, &deleteButton };
+    const auto saveWidth = saveRow.getWidth() / static_cast<int> (saveButtons.size());
+    for (auto* button : saveButtons) { button->setBounds (saveRow.removeFromLeft (saveWidth)); saveRow.removeFromLeft (4); }
+    footer.removeFromTop (6);
+    auto advanced = footer;
+    const std::vector<std::string> advancedIds { "master_volume", "pitch_shift", "time_stretch", "start", "end", "loop_beats", "slice_count" };
+    const auto advancedWidth = advanced.getWidth() / static_cast<int> (advancedIds.size());
+    for (const auto& id : advancedIds)
+    {
+        layoutControl (id, advanced.removeFromLeft (advancedWidth));
+        advanced.removeFromLeft (3);
+    }
+}
