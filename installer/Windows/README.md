@@ -1,19 +1,26 @@
 # Instalador Windows
 
-El archivo `M35VocalEngine.iss` es el script fuente para Inno Setup 6. No se incluye un instalador binario compilado en este repositorio.
+El script `M35VocalEngine.iss` es la fuente de Inno Setup 6 utilizada por el
+workflow de GitHub Actions. El workflow instala Inno Setup únicamente en el
+runner de Windows; no es necesario instalarlo en el PC.
 
-## Pasos
+## Descarga
 
-1. Instalar Visual Studio 2022 con C++ y compilar `M35VocalEngine_VST3` en Release en `build-windows`.
-2. Instalar Inno Setup 6.
-3. Desde la raíz del repositorio ejecutar:
+1. Abra **Actions** en el repositorio y ejecute **Build M35 Vocal Engine - Windows**.
+2. Espere a que la compilación, CTest y la generación del instalador terminen.
+3. Descargue el artefacto `M35-Vocal-Engine-Windows-*`.
 
-```powershell
-iscc installer\Windows\M35VocalEngine.iss
-```
+El instalador se encuentra dentro del artefacto como
+`dist/M35-Vocal-Engine-Setup-Win64.exe`. También se incluyen el VST3, los
+presets, los samples y la documentación.
 
-4. El resultado será `dist\M35-Vocal-Engine-Setup-Win64.exe`.
+## Contenido del instalador
 
-El script empaqueta el VST3, las carpetas `Presets` y `Samples`, el README y la documentación. Después de instalar, abra el plugin en FL Studio, seleccione la carpeta de instalación como biblioteca con **LIBRARY** y pulse **RESCAN**.
+El script empaqueta recursivamente el paquete `M35 Vocal Engine.vst3` y las
+carpetas `Presets` y `Samples`, además del README, `THIRD_PARTY.md` y la
+documentación. Después de instalar, abra el plugin en FL Studio, seleccione la
+carpeta de instalación como biblioteca con **LIBRARY** y pulse **RESCAN**.
 
-Si usa otro nombre para el directorio de compilación, modifique las rutas de `[Files]` en el script.
+La validación del instalador y del plugin dentro de FL Studio debe realizarse en
+Windows 10/11; la compilación en Actions no confirma por sí sola el funcionamiento
+dentro del host.

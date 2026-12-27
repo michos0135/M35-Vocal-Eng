@@ -54,20 +54,50 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: M35-Vocal-Engine-Build-Log-${{ github.run_number }}
-          path: build-windows/build.log
+          path: |
+            build-windows/build.log
+            build-windows/installer.log
           if-no-files-found: warn
 
       - name: Run core tests
         shell: pwsh
         run: ctest --test-dir build-windows -C Release --output-on-failure
 
-      - name: Upload Windows plugin and libraries
+      - name: Install Inno Setup in the CI runner
+        shell: pwsh
+        run: winget install --id JRSoftware.InnoSetup --exact --accept-package-agreements --accept-source-agreements
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          $log = "build-windows/installer.log"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $iscc = "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "Inno Setup ISCC.exe was not found after installation"
+          }
+          $outputDir = Join-Path (Get-Location) "dist"
+          & $iscc "/O$outputDir" installer\Windows\M35VocalEngine.iss > $log 2>&1
+          $exitCode = $LASTEXITCODE
+          Get-Content $log
+          if ($exitCode -ne 0) {
+            Get-Content $log | Select-Object -Last 80 | ForEach-Object {
+              $message = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              Write-Host "::error::$message"
+            }
+            exit $exitCode
+          }
+
+      - name: Upload Windows plugin, installer and libraries
         uses: actions/upload-artifact@v4
         with:
           name: M35-Vocal-Engine-Windows-${{ github.run_number }}
           if-no-files-found: error
           path: |
             build-windows/M35VocalEngine_artefacts/Release/VST3/
+            dist/M35-Vocal-Engine-Setup-Win64.exe
             Presets/
             Samples/
             docs/

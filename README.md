@@ -7,7 +7,9 @@ Instrumento virtual vocal modular para Windows 10 y Windows 11. El proyecto comb
 - El núcleo C++ compila y las pruebas pasan en Linux.
 - Los presets y las referencias a samples incluidos fueron validados.
 - El procesador y el editor se validaron sintácticamente contra las cabeceras de JUCE 8.0.9.
-- Este entorno no dispone de MSVC ni de las dependencias gráficas de Windows. Por tanto, el archivo `.vst3` y el instalador `.exe` deben generarse en Windows; el repositorio no contiene binarios Windows precompilados.
+- GitHub Actions compila el VST3 Release en `windows-2022` y ejecuta CTest.
+- El mismo workflow genera el instalador Inno Setup y publica el VST3, el instalador y los recursos como artefactos descargables.
+- La carga y el funcionamiento dentro de FL Studio todavía deben validarse en Windows; la compilación no sustituye esa prueba.
 
 ## Funcionalidad implementada
 
@@ -72,24 +74,17 @@ La raíz de una biblioteca es la carpeta que contiene `Presets` y `Samples`. Eje
 Samples/Vocal/voice01.wav
 ```
 
-## Compilación en Windows
+## Compilación en Windows con GitHub Actions
 
-Requisitos: Visual Studio 2022 con **Desktop development with C++**, CMake 3.22 o posterior, Git y Windows de 64 bits. JUCE se descarga durante la configuración con `FetchContent`; para una compilación offline use `-DFETCHCONTENT_SOURCE_DIR_JUCE` con una copia local de JUCE 8.0.9. El plugin no necesita internet al ejecutar.
+No es necesario instalar Visual Studio en el PC para obtener los binarios. El workflow `.github/workflows/build-windows.yml` usa un runner de Windows, configura CMake en Release, compila `M35VocalEngine_VST3`, ejecuta CTest y genera el instalador con Inno Setup.
 
-```powershell
-cmake -S . -B build-windows -G "Visual Studio 17 2022" -A x64 `
-  -DM35_BUILD_PLUGIN=ON -DM35_BUILD_TESTS=ON
-cmake --build build-windows --config Release --target M35VocalEngine_VST3
-ctest --test-dir build-windows -C Release --output-on-failure
-```
+1. Abra **Actions** en el repositorio y seleccione **Build M35 Vocal Engine - Windows**.
+2. Ejecute el workflow en la rama correspondiente.
+3. Descargue el artefacto `M35-Vocal-Engine-Windows-*` desde la ejecución completada.
 
-El artefacto se genera en:
+El artefacto contiene el paquete VST3, el instalador `M35-Vocal-Engine-Setup-Win64.exe`, los presets, los samples y la documentación. JUCE 8.0.9 se descarga durante la configuración con `FetchContent`; el plugin no necesita Internet al ejecutarse. Para una compilación offline de dependencias use `-DFETCHCONTENT_SOURCE_DIR_JUCE` con una copia local de JUCE 8.0.9.
 
-```text
-build-windows/M35VocalEngine_artefacts/Release/VST3/M35 Vocal Engine.vst3
-```
-
-Para compilar solamente el núcleo y sus pruebas:
+Para compilar solamente el núcleo y sus pruebas en un entorno que ya tenga CMake:
 
 ```powershell
 cmake -S . -B build-core -DM35_BUILD_PLUGIN=OFF -DM35_BUILD_TESTS=ON
@@ -97,7 +92,7 @@ cmake --build build-core --config Release
 ctest --test-dir build-core -C Release --output-on-failure
 ```
 
-Consulte `docs/BUILD_WINDOWS.md` para instalación y empaquetado.
+Consulte `docs/BUILD_WINDOWS.md` para instalación y verificación.
 
 ## Uso en FL Studio
 
@@ -175,7 +170,7 @@ Se incluyen 9 presets y 8 samples sintetizados originales. El script generador n
 
 ## Instalador Windows
 
-Después de compilar en Windows, consulte `installer/Windows/README.md`. El script Inno Setup genera `dist/M35-Vocal-Engine-Setup-Win64.exe` con el VST3, presets, samples y documentación. El script fuente está incluido; el `.exe` se genera localmente.
+El workflow de GitHub Actions instala Inno Setup únicamente en el runner y genera `dist/M35-Vocal-Engine-Setup-Win64.exe`. El `.exe` se descarga desde el artefacto de Actions; el script fuente está en `installer/Windows/M35VocalEngine.iss` y el instalador incluye el VST3, presets, samples y documentación.
 
 ## Terceros
 

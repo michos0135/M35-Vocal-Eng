@@ -1,74 +1,85 @@
 # Compilación y empaquetado en Windows
 
-## Requisitos
+## Ruta recomendada: GitHub Actions
 
-- Windows 10 o Windows 11 de 64 bits.
-- Visual Studio 2022 con la carga de trabajo **Desktop development with C++**.
-- CMake 3.22 o posterior y Git.
-- Opcional: Inno Setup 6 para crear el instalador.
+No es necesario instalar Visual Studio en el PC. El workflow
+`.github/workflows/build-windows.yml` utiliza un runner `windows-2022` y realiza
+estas operaciones:
 
-JUCE 8.0.9 se descarga durante la configuración con CMake `FetchContent`. El VST3 SDK se distribuye con JUCE; no se necesita registrar ni descargar otro SDK propietario. Para compilar sin Internet, descomprima o clone JUCE 8.0.9 previamente y pase `-DFETCHCONTENT_SOURCE_DIR_JUCE=C:\rutas\JUCE-8.0.9` a CMake.
+1. Configura CMake para Visual Studio en el runner y compila en Release.
+2. Compila el objetivo `M35VocalEngine_VST3` y el núcleo de pruebas.
+3. Ejecuta CTest.
+4. Instala Inno Setup en el runner y genera el instalador.
+5. Publica el VST3, el instalador, presets, samples y documentación como artefacto.
 
-## Compilar el VST3
+Abra **Actions** en el repositorio, ejecute **Build M35 Vocal Engine - Windows**
+en la rama correspondiente y descargue `M35-Vocal-Engine-Windows-*` desde la
+ejecución completada. El repositorio es privado: para descargar el artefacto es
+necesario iniciar sesión con una cuenta que tenga acceso.
 
-Abrir **Developer Command Prompt for VS 2022** y ejecutar desde la raíz del repositorio:
+JUCE 8.0.9 se obtiene con CMake `FetchContent`. El VST3 SDK se distribuye con
+JUCE; no se necesita registrar ni descargar otro SDK propietario. Para una
+configuración offline, configure previamente JUCE 8.0.9 y pase
+`-DFETCHCONTENT_SOURCE_DIR_JUCE=C:\rutas\JUCE-8.0.9` a CMake. El plugin no
+requiere Internet al ejecutarse.
 
-```powershell
-cmake -S . -B build-windows -G "Visual Studio 17 2022" -A x64 -DM35_BUILD_PLUGIN=ON -DM35_BUILD_TESTS=ON
-cmake --build build-windows --config Release --target M35VocalEngine_VST3
-ctest --test-dir build-windows -C Release --output-on-failure
-```
+## Archivos generados
 
-El plugin se genera en:
+En el runner, el VST3 se genera en:
 
 ```text
 build-windows/M35VocalEngine_artefacts/Release/VST3/M35 Vocal Engine.vst3
 ```
 
-Para una compilación del núcleo sin JUCE:
-
-```powershell
-cmake -S . -B build-core -DM35_BUILD_PLUGIN=OFF -DM35_BUILD_TESTS=ON
-cmake --build build-core --config Release
-ctest --test-dir build-core -C Release --output-on-failure
-```
-
-## Instalar manualmente
-
-Copiar el archivo `.vst3` en `C:\Program Files\Common Files\VST3` o en la carpeta VST3 configurada en FL Studio. Copiar también las carpetas `Presets` y `Samples` en una ubicación escribible, por ejemplo:
+El instalador se genera en:
 
 ```text
-C:\Program Files\M35 Vocal Engine\
+dist/M35-Vocal-Engine-Setup-Win64.exe
+```
+
+Ambos se incluyen en el artefacto de Actions. El repositorio no almacena binarios
+Windows precompilados.
+
+## Instalación manual del VST3
+
+Si prefiere no usar el instalador, copie el contenido del paquete `.vst3` a una
+carpeta VST3 reconocida por FL Studio, por ejemplo:
+
+```text
+C:\Program Files\Common Files\VST3
+```
+
+Copie también `Presets` y `Samples` en una ubicación escribible, por ejemplo:
+
+```text
+C:\M35 Vocal Engine\
 ├── M35 Vocal Engine.vst3
 ├── Presets\
 └── Samples\
 ```
 
-En el plugin, pulse **LIBRARY**, seleccione `C:\Program Files\M35 Vocal Engine` y después **RESCAN**. Si la carpeta de Programas requiere privilegios, use `C:\M35 Vocal Engine` o la carpeta de documentos del usuario.
+En el plugin, pulse **LIBRARY**, seleccione `C:\M35 Vocal Engine` y después
+**RESCAN**. Si la carpeta de programas requiere privilegios, use una carpeta del
+usuario o de documentos.
 
-## Crear el instalador
+## Instalador
 
-1. Compilar el VST3 en Release como se indica arriba.
-2. Instalar Inno Setup.
-3. Desde la raíz del repositorio, ejecutar:
-
-```powershell
-iscc installer\Windows\M35VocalEngine.iss
-```
-
-El script busca el artefacto en `build-windows` y genera:
-
-```text
-dist\M35-Vocal-Engine-Setup-Win64.exe
-```
-
-El instalador incluye el VST3, los presets, los samples y la documentación. No se incluye un `.exe` precompilado en el repositorio.
+El script fuente es `installer/Windows/M35VocalEngine.iss`. Actions instala Inno
+Setup solamente en el runner; no requiere que usted instale Inno Setup o un
+compilador en su PC. El instalador incluye el paquete VST3 completo, presets,
+samples, README, `THIRD_PARTY.md` y documentación.
 
 ## Verificación en FL Studio
 
-- Reiniciar el escaneo de plugins de FL Studio después de copiar el VST3.
-- Comprobar que el plugin aparece como instrumento y acepta MIDI.
-- Seleccionar la biblioteca y pulsar **RESCAN**.
-- Cargar `Etherium.nka`, tocar notas y modificar un efecto con automatización.
-- Guardar y reabrir el proyecto para comprobar la recuperación del preset y de los parámetros.
-- Probar `Reversed Voice.nka` en `SLICES` y `Vocal Loop.nka` en `LOOPS` con cambios de BPM.
+- Reinicie el escaneo de plugins de FL Studio después de copiar o instalar el
+  VST3.
+- Compruebe que **M35 Vocal Engine** aparece como instrumento y acepta MIDI.
+- Seleccione la biblioteca y pulse **RESCAN**.
+- Cargue `Etherium.nka`, toque notas y modifique un efecto con automatización.
+- Guarde y reabra el proyecto para comprobar la recuperación del preset, las
+  rutas y los parámetros.
+- Pruebe `Reversed Voice.nka` en `SLICES` y `Vocal Loop.nka` en `LOOPS` con
+  cambios de BPM.
+
+La compilación en Actions no equivale a una validación dentro de FL Studio; esa
+prueba debe realizarse en Windows 10/11 con el host.

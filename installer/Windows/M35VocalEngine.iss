@@ -24,7 +24,7 @@ WizardStyle=modern
 
 [Files]
 ; Adjust build-windows if your CMake binary directory has another name.
-Source: "..\..\build-windows\M35VocalEngine_artefacts\Release\VST3\M35 Vocal Engine.vst3"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\..\build-windows\M35VocalEngine_artefacts\Release\VST3\M35 Vocal Engine.vst3\*"; DestDir: "{app}\M35 Vocal Engine.vst3"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\..\Presets\*"; DestDir: "{app}\Presets"; Flags: recursesubdirs createallsubdirs
 Source: "..\..\Samples\*"; DestDir: "{app}\Samples"; Flags: recursesubdirs createallsubdirs
 Source: "..\..\README.md"; DestDir: "{app}"; Flags: ignoreversion
