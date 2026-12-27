@@ -163,7 +163,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: v1.0.2
+          RELEASE_TAG: v1.0.3
           SOURCE_SHA: ${{ github.sha }}
         run: |
           $releaseArgs = @("release", "view", $env:RELEASE_TAG, "--repo", $env:GH_REPO, "--json", "id")
