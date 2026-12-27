@@ -52,10 +52,9 @@ M35VocalEngineProcessor::M35VocalEngineProcessor()
         library.rescan();
         loaderThread = std::thread (&M35VocalEngineProcessor::loaderLoop, this);
 
-        const auto initialEntries = library.entries();
-        if (! initialEntries.empty()) loadPresetFile (initialEntries.front().path);
-        else loadPresetData (m35::Preset {});
-        initializing = false;
+        // Do not scan, decode a preset, or notify parameters from the VST3
+        // constructor. AsyncUpdater runs on the message thread after creation.
+        triggerAsyncUpdate();
     }
     catch (...)
     {
@@ -70,8 +69,31 @@ M35VocalEngineProcessor::M35VocalEngineProcessor()
     }
 }
 
+void M35VocalEngineProcessor::handleAsyncUpdate()
+{
+    if (! initialLoadPending.exchange (false)) return;
+
+    try
+    {
+        const auto initialEntries = library.entries();
+        if (! initialEntries.empty()) loadPresetFile (initialEntries.front().path);
+        else loadPresetData (m35::Preset {});
+    }
+    catch (const std::exception& error)
+    {
+        setError (juce::String (error.what()));
+    }
+    catch (...)
+    {
+        setError ("Could not initialize the vocal engine");
+    }
+
+    initializing = false;
+}
+
 M35VocalEngineProcessor::~M35VocalEngineProcessor()
 {
+    cancelPendingUpdate();
     library.setRescanCallback (nullptr);
     library.shutdown();
     {
@@ -203,7 +225,8 @@ void M35VocalEngineProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
     for (int channel = 0; channel < buffer.getNumChannels(); ++channel)
         buffer.clear (channel, 0, buffer.getNumSamples());
 
-    engine.setParameters (readParameters());
+    const auto parameters = readParameters();
+    engine.setParameters (parameters);
     if (auto* playHead = getPlayHead())
     {
         if (const auto position = playHead->getPosition())
@@ -219,6 +242,14 @@ void M35VocalEngineProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
             engine.noteOn (message.getNoteNumber(), message.getFloatVelocity());
     }
     midiMessages.clear();
+
+    const auto& fx = parameters.effects;
+    const bool wetTailActive = fx.reverb > 0.0001f || fx.delay > 0.0001f
+                            || fx.chorus > 0.0001f || fx.phaser > 0.0001f
+                            || fx.flanger > 0.0001f;
+    // With an empty channel rack there is no reason to run dozens of biquads,
+    // delays and modulators per sample. Keep wet tails alive when one is active.
+    if (engine.activeVoices() == 0 && ! wetTailActive) return;
 
     float* outputs[2] = { buffer.getNumChannels() > 0 ? buffer.getWritePointer (0) : nullptr,
                           buffer.getNumChannels() > 1 ? buffer.getWritePointer (1) : nullptr };
@@ -238,6 +269,9 @@ void M35VocalEngineProcessor::setParameter (const char* id, double value)
     if (auto* parameter = apvts.getParameter (id))
     {
         const auto normalized = parameter->convertTo0to1 (static_cast<float> (value));
+        // Avoid a host callback for every parameter when a preset only changes
+        // a few values. This is especially important in FL Studio's VST3 wrapper.
+        if (std::abs (parameter->getValue() - normalized) <= 1.0e-6f) return;
         if (initializing) parameter->setValue (normalized);
         else parameter->setValueNotifyingHost (normalized);
     }
@@ -304,7 +338,8 @@ void M35VocalEngineProcessor::setPresetChangedCallback (std::function<void (cons
         std::lock_guard lock (stateMutex);
         presetChangedCallback = std::move (callback);
     }
-    notifyPresetChanged (getCurrentPreset());
+    // Do not synchronously call back into a newly constructed editor. The
+    // editor schedules its first refresh after the host has returned.
 }
 
 void M35VocalEngineProcessor::notifyPresetChanged (const m35::Preset& preset)
@@ -553,8 +588,42 @@ void M35VocalEngineProcessor::getStateInformation (juce::MemoryBlock& destData)
     state->setAttribute ("presetPath", juce::String (path.string()));
     state->setAttribute ("libraryRoot", juce::String (preset.library_root.string()));
     state->setAttribute ("selectedSample", selectedSample.load());
-    if (auto parameters = apvts.copyState().createXml()) state->addChildElement (parameters.release());
+    // Serialize the live parameter values directly. Calling apvts.copyState()
+    // here can flush ValueTree properties and re-enter the host in FL Studio.
+    auto parameters = std::make_unique<juce::XmlElement> ("M35_PARAMETERS");
+    for (auto* parameter : getParameters())
+    {
+        auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (parameter);
+        if (ranged == nullptr) continue;
+        auto* child = parameters->createNewChildElement ("PARAM");
+        child->setAttribute ("id", ranged->paramID);
+        child->setAttribute ("value", ranged->convertFrom0to1 (ranged->getValue()));
+    }
+    state->addChildElement (parameters.release());
     copyXmlToBinary (*state, destData);
+}
+
+void M35VocalEngineProcessor::restoreParametersSilently (const juce::ValueTree& savedState)
+{
+    // AudioProcessorValueTreeState::replaceState() reconnects every child tree
+    // and can call setValueNotifyingHost() for each changed parameter. FL Studio
+    // can re-enter its VST3 wrapper from that callback while restoring a project.
+    // Restore the values directly instead. APVTS will synchronize its tree on
+    // its timer, while state serialization reads the live values directly.
+    for (auto* parameter : getParameters())
+    {
+        auto* ranged = dynamic_cast<juce::RangedAudioParameter*> (parameter);
+        if (ranged == nullptr) continue;
+
+        const auto saved = savedState.getChildWithProperty ("id", ranged->paramID);
+        if (! saved.isValid()) continue;
+
+        const auto defaultValue = ranged->convertFrom0to1 (ranged->getDefaultValue());
+        const auto value = static_cast<float> (saved.getProperty ("value", defaultValue));
+        const auto normalized = ranged->convertTo0to1 (value);
+        if (std::abs (ranged->getValue() - normalized) > 1.0e-6f)
+            ranged->setValue (normalized); // deliberately no host notification
+    }
 }
 
 void M35VocalEngineProcessor::setStateInformation (const void* data, int sizeInBytes)
@@ -562,13 +631,18 @@ void M35VocalEngineProcessor::setStateInformation (const void* data, int sizeInB
     const auto state = getXmlFromBinary (data, sizeInBytes);
     if (state == nullptr || ! state->hasTagName ("M35_VOCAL_ENGINE_STATE")) return;
 
-    const auto savedState = apvts.copyState();
+    // A restored project takes precedence over the deferred first-run preset.
+    initialLoadPending = false;
+    initializing = false;
+    cancelPendingUpdate();
+
+    const auto savedStateType = apvts.state.getType();
     for (auto* child = state->getFirstChildElement(); child != nullptr; child = child->getNextElement())
     {
         auto candidate = juce::ValueTree::fromXml (*child);
-        if (candidate.isValid() && candidate.hasType (savedState.getType()))
+        if (candidate.isValid() && candidate.hasType (savedStateType))
         {
-            apvts.replaceState (candidate);
+            restoreParametersSilently (candidate);
             break;
         }
     }

@@ -17,7 +17,8 @@
 
 class M35VocalEngineEditor;
 
-class M35VocalEngineProcessor final : public juce::AudioProcessor
+class M35VocalEngineProcessor final : public juce::AudioProcessor,
+                                      private juce::AsyncUpdater
 {
 public:
     M35VocalEngineProcessor();
@@ -89,15 +90,17 @@ private:
     std::deque<LoadRequest> loadQueue;
     bool loaderStopping = false;
     std::atomic<std::uint64_t> loadGeneration { 0 };
-    // Host parameter notifications are unsafe while the processor is being
-    // constructed by a host such as FL Studio. Initial values are applied
-    // silently; later preset loads use the normal host-notifying path.
-    bool initializing = true;
+    // Host parameter notifications and library I/O are deferred until the
+    // message thread can run after the host has finished constructing the VST3.
+    std::atomic<bool> initializing { true };
+    std::atomic<bool> initialLoadPending { true };
 
+    void handleAsyncUpdate() override;
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     m35::EngineParameters readParameters() const;
     void synchronizePresetFromParameters (m35::Preset& preset) const;
     void applyPresetToParameters (const m35::Preset& preset);
+    void restoreParametersSilently (const juce::ValueTree& savedState);
     void setParameter (const char* id, double value);
     void requestRuntime (const m35::Preset& preset);
     void loaderLoop();

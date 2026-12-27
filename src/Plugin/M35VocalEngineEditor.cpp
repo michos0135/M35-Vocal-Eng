@@ -593,12 +593,24 @@ M35VocalEngineEditor::M35VocalEngineEditor (M35VocalEngineProcessor& processorTo
     });
     processor.setPresetChangedCallback ([safeThis] (const m35::Preset& changed)
     {
-        if (auto* self = safeThis.getComponent(); self != nullptr) self->refreshPreset (changed);
+        juce::MessageManager::callAsync ([safeThis, changed]
+        {
+            if (auto* self = safeThis.getComponent(); self != nullptr) self->refreshPreset (changed);
+        });
     });
     resized();
-    refreshBrowser();
-    refreshPreset (processor.getCurrentPreset());
-    startTimerHz (2);
+    // Creating an editor can happen inside the host's VST3 callback. Defer the
+    // first library/UI refresh until that callback has returned to the message
+    // loop, rather than synchronising controls during editor construction.
+    juce::MessageManager::callAsync ([safeThis]
+    {
+        if (auto* self = safeThis.getComponent(); self != nullptr)
+        {
+            self->refreshBrowser();
+            self->refreshPreset (self->processor.getCurrentPreset());
+            self->startTimerHz (2);
+        }
+    });
 }
 
 M35VocalEngineEditor::~M35VocalEngineEditor()
