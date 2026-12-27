@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <cmath>
 #include <fstream>
 #include <sstream>
@@ -20,6 +21,15 @@ std::string lower (std::string value)
         return static_cast<char> (std::tolower (c));
     });
     return value;
+}
+
+std::string trim (std::string value)
+{
+    const auto notSpace = [] (unsigned char c) { return ! std::isspace (c); };
+    const auto first = std::find_if (value.begin(), value.end(), notSpace);
+    const auto last = std::find_if (value.rbegin(), value.rend(), notSpace).base();
+    if (first >= last) return {};
+    return std::string (first, last);
 }
 
 const Json* member (const Json& object, const char* key)
@@ -105,6 +115,85 @@ std::filesystem::path withNkaExtension (std::filesystem::path path)
     if (lower (path.extension().string()) != ".nka")
         throw std::invalid_argument ("Preset destination must use the .nka extension");
     return path;
+}
+
+EngineMode kontaktMode (int category)
+{
+    const auto mask = static_cast<unsigned int> (category) & 0xF0000000u;
+    if (mask == 0x10000000u) return EngineMode::Notes;
+    if (mask == 0x20000000u) return EngineMode::Slices;
+    if (mask == 0x40000000u) return EngineMode::Loops;
+    throw std::invalid_argument ("Unknown Kontakt EXHALE category mask");
+}
+
+std::string kontaktCategory (const std::string& name, EngineMode mode)
+{
+    if (name.rfind ("AMB ", 0) == 0) return "EXHALE Ambient";
+    if (name.rfind ("IND ", 0) == 0) return "EXHALE Indie";
+    switch (mode)
+    {
+        case EngineMode::Notes: return "EXHALE Notes";
+        case EngineMode::Slices: return "EXHALE Slices";
+        case EngineMode::Loops: return "EXHALE Loops";
+    }
+    return "EXHALE Notes";
+}
+
+Preset kontaktPresetFromText (const std::string& text, const std::filesystem::path& path)
+{
+    if (path.filename() == "--- SCAN ---.nka")
+        throw std::invalid_argument ("Kontakt scan control is not a playable preset");
+
+    std::istringstream input (text);
+    std::string line;
+    if (! std::getline (input, line) || trim (line) != "%presets__buffer")
+        throw std::invalid_argument ("Not a Kontakt EXHALE preset array");
+
+    std::vector<int> values;
+    while (std::getline (input, line))
+    {
+        line = trim (line);
+        if (line.empty()) continue;
+        int value = 0;
+        const auto parsed = std::from_chars (line.data(), line.data() + line.size(), value);
+        if (parsed.ec != std::errc{} || parsed.ptr != line.data() + line.size())
+            throw std::invalid_argument ("Non-integer value in Kontakt EXHALE array");
+        values.push_back (value);
+    }
+    // EXHALE preset buffers have a fixed 3000-entry layout. Restricting the
+    // importer to that layout avoids misreading unrelated Kontakt arrays.
+    if (values.size() != 3000)
+        throw std::invalid_argument ("Unsupported Kontakt EXHALE array size");
+
+    Preset result;
+    result.name = path.stem().string();
+    if (result.name.empty()) result.name = "Untitled";
+    result.engine = kontaktMode (values[4]);
+    result.category = kontaktCategory (result.name, result.engine);
+    result.playback = result.engine == EngineMode::Loops ? PlaybackMode::Loop
+                                                           : PlaybackMode::OneShot;
+    result.description = "Approximate import of Kontakt EXHALE NKA; original audio requires samples";
+    result.from_kontakt_nka = true;
+    result.master_volume = 0.8f;
+    result.loop_beats = result.engine == EngineMode::Loops ? 2.0f : 1.0f;
+
+    if (result.engine == EngineMode::Slices)
+    {
+        const int notes[] = { 60, 62, 64, 65, 67, 69, 71, 72 };
+        for (int index = 0; index < 8; ++index)
+        {
+            SliceSpec slice;
+            slice.note = notes[index];
+            slice.sample_index = 0;
+            slice.root_note = notes[index];
+            slice.start = static_cast<float> (index) / 8.0f;
+            slice.end = static_cast<float> (index + 1) / 8.0f;
+            result.slices.push_back (slice);
+            result.midi_mapping[notes[index]] = index;
+        }
+    }
+    result.validate();
+    return result;
 }
 
 } // namespace
@@ -262,7 +351,13 @@ Preset Preset::load (const std::filesystem::path& path)
     stream.seekg (0, std::ios::beg);
     std::string text (static_cast<std::size_t> (size), '\0');
     if (size > 0 && ! stream.read (text.data(), size)) throw std::runtime_error ("Cannot read preset");
-    auto result = fromJson (parseJson (text));
+    const auto firstLineEnd = text.find ('\n');
+    const auto firstLine = trim (text.substr (0, firstLineEnd));
+    Preset result;
+    if (firstLine == "%presets__buffer")
+        result = kontaktPresetFromText (text, path);
+    else
+        result = fromJson (parseJson (text));
     result.source_path = std::filesystem::absolute (path).lexically_normal();
     return result;
 }

@@ -9,13 +9,13 @@
 namespace
 {
 
-const juce::Colour backgroundColour (0xff090b12);
-const juce::Colour panelColour (0xff151925);
-const juce::Colour panelLightColour (0xff202636);
-const juce::Colour violetColour (0xffa678ff);
-const juce::Colour blueColour (0xff55c7f3);
-const juce::Colour textColour (0xffe7e9f4);
-const juce::Colour mutedColour (0xff9299ad);
+const juce::Colour backgroundColour (0xff0b1020);
+const juce::Colour panelColour (0xff151d2e);
+const juce::Colour panelLightColour (0xff243049);
+const juce::Colour violetColour (0xffb38cff);
+const juce::Colour blueColour (0xff62d6ff);
+const juce::Colour textColour (0xfff1f4fb);
+const juce::Colour mutedColour (0xffa3adc2);
 
 std::filesystem::path fromJuceFile (const juce::File& file)
 {
@@ -74,17 +74,48 @@ M35LookAndFeel::M35LookAndFeel()
     setColour (juce::TextEditor::textColourId, textColour);
     setColour (juce::TextEditor::highlightColourId, violetColour);
     setColour (juce::TextEditor::highlightedTextColourId, backgroundColour);
+    setColour (juce::TextEditor::outlineColourId, panelLightColour);
+    setColour (juce::TextEditor::focusedOutlineColourId, violetColour);
     setColour (juce::ComboBox::backgroundColourId, panelColour);
     setColour (juce::ComboBox::textColourId, textColour);
     setColour (juce::ComboBox::outlineColourId, panelLightColour);
+    setColour (juce::ComboBox::buttonColourId, panelLightColour);
+    setColour (juce::ComboBox::arrowColourId, blueColour);
+    setColour (juce::ComboBox::focusedOutlineColourId, violetColour);
     setColour (juce::Label::textColourId, textColour);
     setColour (juce::ListBox::backgroundColourId, panelColour);
+    setColour (juce::ListBox::outlineColourId, panelLightColour);
     setColour (juce::ListBox::textColourId, textColour);
     setColour (juce::Slider::thumbColourId, violetColour);
     setColour (juce::Slider::trackColourId, blueColour);
+    setColour (juce::Slider::rotarySliderFillColourId, violetColour);
+    setColour (juce::Slider::rotarySliderOutlineColourId, panelLightColour);
     setColour (juce::Slider::textBoxTextColourId, textColour);
     setColour (juce::Slider::textBoxBackgroundColourId, panelColour);
+    setColour (juce::Slider::textBoxHighlightColourId, violetColour);
     setColour (juce::Slider::textBoxOutlineColourId, panelLightColour);
+}
+
+void M35LookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& button,
+                                            const juce::Colour& backgroundColour,
+                                            bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown)
+{
+    if (dynamic_cast<juce::TextButton*> (&button) == nullptr)
+    {
+        juce::LookAndFeel_V4::drawButtonBackground (g, button, backgroundColour,
+                                                     shouldDrawButtonAsHighlighted, shouldDrawButtonAsDown);
+        return;
+    }
+
+    auto bounds = button.getLocalBounds().toFloat().reduced (1.0f);
+    auto colour = button.findColour (button.getToggleState() ? juce::TextButton::buttonOnColourId
+                                                              : juce::TextButton::buttonColourId);
+    if (shouldDrawButtonAsDown) colour = colour.darker (0.18f);
+    else if (shouldDrawButtonAsHighlighted) colour = colour.brighter (0.12f);
+    g.setColour (colour);
+    g.fillRoundedRectangle (bounds, 6.0f);
+    g.setColour ((button.getToggleState() ? violetColour : panelLightColour).withAlpha (0.9f));
+    g.drawRoundedRectangle (bounds.reduced (0.5f), 6.0f, 1.0f);
 }
 
 void M35LookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
@@ -162,6 +193,16 @@ M35VocalEngineEditor::M35VocalEngineEditor (M35VocalEngineProcessor& processorTo
         label->setColour (juce::Label::textColourId, blueColour);
         addAndMakeVisible (*label);
     }
+    browserTitle.setFont (juce::FontOptions (15.0f, juce::Font::bold));
+    browserTitle.setColour (juce::Label::textColourId, textColour);
+    presetCountLabel.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+    presetCountLabel.setColour (juce::Label::textColourId, mutedColour);
+    presetCountLabel.setJustificationType (juce::Justification::right);
+    addAndMakeVisible (presetCountLabel);
+    emptyLibraryLabel.setFont (juce::FontOptions (13.0f));
+    emptyLibraryLabel.setColour (juce::Label::textColourId, mutedColour);
+    emptyLibraryLabel.setJustificationType (juce::Justification::centred);
+    emptyLibraryLabel.setInterceptsMouseClicks (false, false);
     infoLabel.setJustificationType (juce::Justification::topLeft);
     infoLabel.setFont (juce::FontOptions (12.0f));
     infoLabel.setColour (juce::Label::textColourId, mutedColour);
@@ -200,9 +241,13 @@ M35VocalEngineEditor::M35VocalEngineEditor (M35VocalEngineProcessor& processorTo
     addAndMakeVisible (sampleBox);
 
     presetList.setModel (this);
-    presetList.setRowHeight (43);
+    presetList.setRowHeight (58);
     presetList.setColour (juce::ListBox::backgroundColourId, panelColour);
+    presetList.setColour (juce::ListBox::outlineColourId, panelLightColour);
+    presetList.setColour (juce::ListBox::textColourId, textColour);
     addAndMakeVisible (presetList);
+    addAndMakeVisible (emptyLibraryLabel);
+    emptyLibraryLabel.setVisible (false);
     addAndMakeVisible (waveform);
 
     for (auto* button : { &rescanButton, &importButton, &importFolderButton, &libraryButton,
@@ -597,27 +642,39 @@ void M35VocalEngineEditor::layoutControl (const std::string& id, juce::Rectangle
 void M35VocalEngineEditor::refreshBrowser()
 {
     juce::ScopedValueSetter<bool> guard (updating, true);
+    observedLibraryRevision = processor.getLibrary().getRevision();
     const auto categories = processor.getLibrary().categories();
-    const auto previousCategory = categoryBox.getText();
+    const auto previousCategory = categoryBox.getSelectedId() == 1 ? juce::String() : categoryBox.getText();
     categoryBox.clear();
-    categoryBox.addItem ("All categories", 1);
+    categoryBox.addItem ("All presets", 1);
     int id = 2;
     juce::String selectedId = "1";
     for (const auto& category : categories)
     {
         categoryBox.addItem (category, id);
-        if (category == previousCategory) selectedId = juce::String (id);
+        if (! previousCategory.isEmpty() && category == previousCategory) selectedId = juce::String (id);
         ++id;
     }
     categoryBox.setSelectedId (selectedId.getIntValue(), juce::dontSendNotification);
 
     const auto category = categoryBox.getSelectedId() == 1 ? juce::String() : categoryBox.getText();
+    const auto totalEntries = processor.getLibrary().entries().size();
     visibleEntries = processor.getLibrary().query (searchEditor.getText().toStdString(),
                                                    category.toStdString(), favoritesOnlyButton.getToggleState());
     selectedRow = -1;
     const auto currentPath = processor.getCurrentPresetPath();
     for (std::size_t i = 0; i < visibleEntries.size(); ++i)
         if (visibleEntries[i].path == currentPath) { selectedRow = static_cast<int> (i); break; }
+
+    presetCountLabel.setText (juce::String (static_cast<int> (visibleEntries.size())) + " / "
+                              + juce::String (static_cast<int> (totalEntries)) + " PRESETS",
+                              juce::dontSendNotification);
+    emptyLibraryLabel.setVisible (visibleEntries.empty());
+    if (visibleEntries.empty())
+        emptyLibraryLabel.setText (totalEntries == 0 ? "No presets found - choose LIBRARY or RESCAN"
+                                                     : "No matches - try another search",
+                                   juce::dontSendNotification);
+
     presetList.updateContent();
     if (selectedRow >= 0) presetList.selectRow (selectedRow);
     presetList.repaint();
@@ -788,24 +845,50 @@ void M35VocalEngineEditor::paintListBoxItem (int row, juce::Graphics& g, int wid
 {
     if (row < 0 || row >= static_cast<int> (visibleEntries.size())) return;
     const auto& entry = visibleEntries[static_cast<std::size_t> (row)];
-    if (rowIsSelected) g.fillAll (violetColour.withAlpha (0.24f));
-    else if (row % 2 == 0) g.fillAll (panelLightColour.withAlpha (0.35f));
-    g.setColour (rowIsSelected ? textColour : mutedColour);
+    const auto rowBounds = juce::Rectangle<int> (2, 2, juce::jmax (0, width - 4), juce::jmax (0, height - 4));
+    if (rowIsSelected)
+    {
+        g.setColour (violetColour.withAlpha (0.22f));
+        g.fillRoundedRectangle (rowBounds.toFloat(), 7.0f);
+        g.setColour (violetColour);
+        g.fillRect (3, 9, 3, juce::jmax (0, height - 18));
+    }
+    else if (row % 2 == 0)
+    {
+        g.setColour (panelLightColour.withAlpha (0.32f));
+        g.fillRoundedRectangle (rowBounds.toFloat(), 7.0f);
+    }
+
+    g.setColour (rowIsSelected ? textColour : textColour.withAlpha (0.88f));
     g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
-    g.drawText (juce::String::fromUTF8 (entry.preset.name.c_str()), 8, 3, width - 48, 20, juce::Justification::left);
+    g.drawText (juce::String::fromUTF8 (entry.preset.name.c_str()), 14, 5,
+                juce::jmax (20, width - 58), 22, juce::Justification::left);
     g.setFont (juce::FontOptions (11.0f));
-    g.drawText (juce::String::fromUTF8 (entry.preset.category.c_str()), 8, 23, width - 48, 16, juce::Justification::left);
+    g.setColour (mutedColour);
+    g.drawText (juce::String::fromUTF8 (entry.preset.category.c_str()), 14, 32,
+                juce::jmax (20, width - 94), 17, juce::Justification::left);
+
+    const auto mode = juce::String::fromUTF8 (m35::engineToString (entry.preset.engine).c_str());
+    const auto badgeX = juce::jmax (0, width - 78);
+    const auto badgeColour = entry.preset.engine == m35::EngineMode::Loops ? blueColour : violetColour;
+    g.setColour (badgeColour.withAlpha (rowIsSelected ? 0.34f : 0.17f));
+    g.fillRoundedRectangle (static_cast<float> (badgeX), 30.0f, 64.0f, 19.0f, 5.0f);
+    g.setColour (badgeColour);
+    g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
+    g.drawText (mode, badgeX, 30, 64, 19, juce::Justification::centred);
+
     if (entry.favorite)
     {
         g.setColour (violetColour);
-        g.drawText ("FAV", width - 38, 12, 32, 18, juce::Justification::centred);
+        g.setFont (juce::FontOptions (9.0f, juce::Font::bold));
+        g.drawText ("FAV", juce::jmax (0, width - 36), 7, 30, 16, juce::Justification::centred);
     }
-    (void) height;
 }
 
 void M35VocalEngineEditor::timerCallback()
 {
     if (updating) return;
+    if (processor.getLibrary().getRevision() != observedLibraryRevision) refreshBrowser();
     waveform.setPeaks (processor.getWaveformPeaks (160));
     const auto error = processor.getLastError();
     if (error.isNotEmpty()) statusLabel.setText (error, juce::dontSendNotification);
@@ -814,16 +897,21 @@ void M35VocalEngineEditor::timerCallback()
 void M35VocalEngineEditor::paint (juce::Graphics& g)
 {
     g.fillAll (backgroundColour);
-    g.setColour (panelColour);
-    g.fillRoundedRectangle (browserBounds.toFloat(), 8.0f);
-    g.fillRoundedRectangle (centerBounds.toFloat(), 8.0f);
-    g.fillRoundedRectangle (effectsBounds.toFloat(), 8.0f);
-    g.fillRoundedRectangle (footerBounds.toFloat(), 8.0f);
+    for (auto* bounds : { &browserBounds, &centerBounds, &effectsBounds, &footerBounds })
+    {
+        g.setColour (panelColour);
+        g.fillRoundedRectangle (bounds->toFloat(), 10.0f);
+        g.setColour (panelLightColour.withAlpha (0.72f));
+        g.drawRoundedRectangle (bounds->toFloat(), 10.0f, 1.0f);
+    }
     g.setColour (violetColour);
     g.setFont (juce::FontOptions (20.0f, juce::Font::bold));
     g.drawText ("M35  //  VOCAL ENGINE", 18, 5, 360, 28, juce::Justification::left);
+    g.fillRect (18, 35, 64, 2);
+    g.setColour (blueColour.withAlpha (0.75f));
+    g.fillRect (84, 35, 28, 2);
     g.setColour (panelLightColour);
-    g.drawLine (12.0f, 38.0f, getWidth() - 12.0f, 38.0f, 1.0f);
+    g.drawLine (12.0f, 40.0f, getWidth() - 12.0f, 40.0f, 1.0f);
 }
 
 void M35VocalEngineEditor::resized()
@@ -832,26 +920,32 @@ void M35VocalEngineEditor::resized()
     area.removeFromTop (42);
     footerBounds = area.removeFromBottom (142);
     area.removeFromBottom (8);
-    browserBounds = area.removeFromLeft (260);
+    const auto sidebarWidth = juce::jlimit (250, 320, getWidth() * 23 / 100);
+    const auto effectsWidth = juce::jlimit (270, 320, getWidth() * 23 / 100);
+    browserBounds = area.removeFromLeft (sidebarWidth);
     area.removeFromLeft (10);
-    effectsBounds = area.removeFromRight (300);
+    effectsBounds = area.removeFromRight (effectsWidth);
     centerBounds = area;
 
     auto statusArea = getLocalBounds().removeFromTop (38);
     statusLabel.setBounds (statusArea.removeFromRight (520).reduced (4, 0));
 
-    auto browser = browserBounds.reduced (8);
-    browserTitle.setBounds (browser.removeFromTop (24));
-    searchEditor.setBounds (browser.removeFromTop (28));
+    auto browser = browserBounds.reduced (10);
+    auto browserHeader = browser.removeFromTop (30);
+    browserTitle.setBounds (browserHeader.removeFromLeft (browserHeader.getWidth() - 104));
+    presetCountLabel.setBounds (browserHeader);
+    browser.removeFromTop (6);
+    searchEditor.setBounds (browser.removeFromTop (30));
     browser.removeFromTop (4);
     categoryBox.setBounds (browser.removeFromTop (28));
     browser.removeFromTop (4);
     auto browserButtons = browser.removeFromTop (28);
-    rescanButton.setBounds (browserButtons.removeFromLeft (72));
+    const auto browserButtonWidth = (browserButtons.getWidth() - 8) / 3;
+    rescanButton.setBounds (browserButtons.removeFromLeft (browserButtonWidth));
     browserButtons.removeFromLeft (4);
-    importButton.setBounds (browserButtons.removeFromLeft (104));
+    importButton.setBounds (browserButtons.removeFromLeft (browserButtonWidth));
     browserButtons.removeFromLeft (4);
-    libraryButton.setBounds (browserButtons.removeFromLeft (72));
+    libraryButton.setBounds (browserButtons);
     browser.removeFromTop (4);
     auto importButtons = browser.removeFromTop (28);
     importFolderButton.setBounds (importButtons.removeFromLeft (120));
@@ -861,6 +955,7 @@ void M35VocalEngineEditor::resized()
     auto browserBottom = browser.removeFromBottom (86);
     browser = browser.withTrimmedBottom (4);
     presetList.setBounds (browser);
+    emptyLibraryLabel.setBounds (browser.reduced (18));
     infoLabel.setBounds (browserBottom.removeFromTop (42));
     auto favoriteRow = browserBottom.removeFromTop (26);
     favoriteButton.setBounds (favoriteRow.removeFromLeft (92));

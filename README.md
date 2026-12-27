@@ -5,7 +5,7 @@ Instrumento virtual vocal modular para Windows 10 y Windows 11. El proyecto comb
 ## Estado de validación
 
 - El núcleo C++ compila y las pruebas pasan en Linux.
-- Los presets y las referencias a samples incluidos fueron validados.
+- Los 703 presets M35 aproximados y las referencias a samples incluidos fueron validados; no incluyen el audio original de EXHALE.
 - El procesador y el editor se validaron sintácticamente contra las cabeceras de JUCE 8.0.9.
 - GitHub Actions compila el VST3 Release en `windows-2022` y ejecuta CTest.
 - El mismo workflow genera el instalador Inno Setup y publica el VST3, el instalador y los recursos como artefactos descargables.
@@ -22,6 +22,7 @@ Instrumento virtual vocal modular para Windows 10 y Windows 11. El proyecto comb
 ### Presets y bibliotecas `.nka`
 
 - JSON válido internamente, con extensión `.nka` y versión `M35_NKA` 1.
+- Importación aproximada de arrays EXHALE `%presets__buffer`; no ejecuta KSP ni reproduce el audio original.
 - Carga, guardado, guardado como, duplicado y eliminación controlada.
 - Importación de archivos y carpetas completas.
 - Búsqueda por nombre o descripción, filtro por categoría y filtro de favoritos.
@@ -39,12 +40,14 @@ Instrumento virtual vocal modular para Windows 10 y Windows 11. El proyecto comb
 
 ### Interfaz
 
-Panel negro con paneles gris oscuro, acentos violetas y azules, controles circulares, waveform y distribución en tres zonas:
+Panel azul noche con paneles redondeados, acentos violetas y cian, botones con estados hover/presionado, controles circulares, waveform y distribución en tres zonas:
 
-- Izquierda: navegador de presets y bibliotecas.
+- Izquierda: navegador de presets con contador, búsqueda, categorías, favoritos, nombre, categoría y modo de cada fila. Se actualiza automáticamente cuando termina el escaneo; incluye mensajes claros para biblioteca vacía y búsqueda sin resultados.
 - Centro: sample, waveform, motor, ADSR y controles de capa.
 - Derecha: efectos.
 - Inferior: guardado y configuración avanzada.
+
+En la primera ejecución, el plugin busca la biblioteca incluida en el directorio de trabajo y en `Program Files/M35 Vocal Engine` (Windows). También puedes seleccionar otra carpeta con **LIBRARY**.
 
 ## Estructura de la biblioteca
 
@@ -52,13 +55,11 @@ Panel negro con paneles gris oscuro, acentos violetas y azules, controles circul
 M35 Vocal Engine/
 ├── M35 Vocal Engine.vst3       # generado al compilar
 ├── Presets/
-│   ├── Ambient/
-│   ├── Choir/
-│   ├── Vocal Chops/
-│   ├── Loops/
-│   ├── Trap/
-│   ├── R&B/
-│   ├── Experimental/
+│   ├── EXHALE Ambient/
+│   ├── EXHALE Indie/
+│   ├── EXHALE Loops/
+│   ├── EXHALE Notes/
+│   ├── EXHALE Slices/
 │   └── Custom/
 └── Samples/
     ├── Choir/
@@ -167,9 +168,19 @@ ctest --test-dir build-core --output-on-failure
 python3 tools/generate_demo_assets.py
 ```
 
-Las pruebas cubren JSON/NKA y números no finitos, bibliotecas, favoritos, importación, rutas entre bibliotecas y fuera de registros, tareas asíncronas de biblioteca y sus errores/cierre, los tres motores, release, estéreo, conversión de sample rate, EQ, time-stretch granular y samples ausentes. También comprueban que los presets incluidos encuentran sus samples. Además de CTest, el núcleo se puede ejecutar con AddressSanitizer y UndefinedBehaviorSanitizer.
+Las pruebas cubren JSON/NKA y números no finitos, bibliotecas, favoritos, importación, rutas entre bibliotecas y fuera de registros, tareas asíncronas de biblioteca y sus errores/cierre, los tres motores, release, estéreo, conversión de sample rate, EQ, time-stretch granular y samples ausentes. También comprueban que los presets incluidos encuentran sus samples y que los presets convertidos están identificados como aproximaciones. Además de CTest, el núcleo se puede ejecutar con AddressSanitizer y UndefinedBehaviorSanitizer.
 
-Se incluyen 9 presets y 8 samples sintetizados originales. El script generador no descarga ni utiliza grabaciones de terceros.
+Se incluyen **703 presets M35 aproximados** basados en los nombres y la categoría de los archivos suministrados, y **8 samples sintetizados originales**. No se incluye el audio original de EXHALE ni se copian los arrays NKA, NKI, NKC, NKX o NKR. Se excluyen `--- SCAN ---.nka` y cuatro variantes duplicadas por espacios en el nombre. El generador de assets solo regenera los samples demo de forma predeterminada; `--demo-presets` es una opción explícita para generar los nueve presets demo antiguos.
+
+Para repetir la conversión aproximada, el directorio de salida debe estar vacío o ser nuevo:
+
+```bash
+python3 tools/convert_exhale_presets.py \
+  --source "/ruta/Library Data/Exhale Presets" \
+  --metadata "/ruta/Library Data/Exhale Meta Data/name.nka" \
+  --output "/ruta/temporal/Presets" \
+  --samples Samples
+```
 
 ## Instalador Windows
 

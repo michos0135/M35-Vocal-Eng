@@ -190,6 +190,57 @@ void testLibrary (const fs::path& temporary)
     require (fs::is_regular_file (isolatedLoaded.samples.front().file), "Unregistered-root sample exists");
 }
 
+void writeKontaktFixture (const fs::path& path, int category)
+{
+    std::ofstream stream (path);
+    stream << "%presets__buffer\n";
+    for (int index = 0; index < 3000; ++index)
+    {
+        int value = -9999;
+        if (index == 0) value = 1859351459;
+        else if (index == 1) value = 114;
+        else if (index == 2) value = index + 1;
+        else if (index == 3) value = 1;
+        else if (index == 4) value = category;
+        stream << value << '\n';
+    }
+}
+
+void testKontaktNka (const fs::path& temporary)
+{
+    const auto root = temporary / "KontaktLibrary";
+    fs::create_directories (root / "Presets" / "EXHALE");
+    fs::create_directories (root / "Samples" / "Vocal");
+    std::ofstream (root / "Samples" / "Vocal" / "test.wav") << "test";
+    writeKontaktFixture (root / "Presets" / "EXHALE" / "001. Test.nka", 0x10000000);
+    writeKontaktFixture (root / "Presets" / "EXHALE" / "002. Loop.nka", 0x40000000);
+    writeKontaktFixture (root / "Presets" / "EXHALE" / "003. Slice.nka", 0x20000000);
+    writeKontaktFixture (root / "Presets" / "EXHALE" / "--- SCAN ---.nka", 0x10000000);
+
+    const auto notes = m35::Preset::load (root / "Presets" / "EXHALE" / "001. Test.nka");
+    require (notes.from_kontakt_nka && notes.engine == m35::EngineMode::Notes
+             && notes.samples.empty(), "Kontakt NKA metadata is read without inventing waveform data");
+    const auto loops = m35::Preset::load (root / "Presets" / "EXHALE" / "002. Loop.nka");
+    require (loops.engine == m35::EngineMode::Loops && loops.playback == m35::PlaybackMode::Loop,
+             "Kontakt LOOPS mode is preserved");
+    const auto slices = m35::Preset::load (root / "Presets" / "EXHALE" / "003. Slice.nka");
+    require (slices.engine == m35::EngineMode::Slices && slices.slices.size() == 8
+             && slices.midi_mapping.at (62) == 1, "Kontakt SLICES mapping is created");
+
+    m35::PresetLibrary library (temporary / "kontakt-settings.json");
+    require (library.addRoot (root), "Add Kontakt NKA library");
+    const auto entries = library.entries();
+    require (entries.size() == 3, "Kontakt scan control is excluded from the preset list");
+    for (const auto& entry : entries)
+    {
+        require (entry.preset.from_kontakt_nka && entry.preset.samples.size() == 1,
+                 "Kontakt import receives a local fallback sample");
+        require (fs::is_regular_file (library.resolveSample (entry.preset,
+                                                            entry.preset.samples.front().file)),
+                 "Kontakt fallback sample resolves");
+    }
+}
+
 void testAsyncLibrary (const fs::path& temporary)
 {
     const auto root = temporary / "AsyncLibrary";
@@ -210,6 +261,10 @@ void testAsyncLibrary (const fs::path& temporary)
         });
         require (completed, "Asynchronous library scan publishes presets");
     }
+    const auto publishedRevision = library.getRevision();
+    require (publishedRevision > 0, "Library revision changes after an asynchronous scan");
+    library.setFavorite (root / "Presets" / "Ambient" / "Async.nka", true);
+    require (library.getRevision() > publishedRevision, "Favorite changes publish a new library revision");
     library.shutdown();
 }
 
@@ -281,9 +336,19 @@ void testDemoAssets (const fs::path& temporary)
 {
 #ifdef M35_SOURCE_DIR
     m35::PresetLibrary library (temporary / "demo-settings.json");
-    require (library.addRoot (M35_SOURCE_DIR), "Open bundled demo library");
-    require (library.entries().size() >= 9, "Bundled demo presets are discovered");
-    for (const auto& entry : library.entries())
+    require (library.addRoot (M35_SOURCE_DIR), "Open bundled library");
+    const auto entries = library.entries();
+    require (entries.size() >= 703, "Bundled converted presets are discovered");
+    const auto approximateCount = std::count_if (entries.begin(), entries.end(), [] (const m35::LibraryEntry& entry)
+    {
+        return entry.preset.description.find ("Approximate M35 conversion") != std::string::npos;
+    });
+    require (approximateCount >= 703, "Converted presets are explicitly marked as approximations");
+    require (std::none_of (entries.begin(), entries.end(), [] (const m35::LibraryEntry& entry)
+    {
+        return entry.preset.name == "--- SCAN ---";
+    }), "EXHALE scan control is not exposed as a playable preset");
+    for (const auto& entry : entries)
     {
         for (const auto& sample : entry.preset.samples)
         {
@@ -470,6 +535,7 @@ int main()
     {
         testJsonAndPreset (temporary);
         testLibrary (temporary);
+        testKontaktNka (temporary);
         testAsyncLibrary (temporary);
         testAsyncLibraryOperations (temporary);
         testDemoAssets (temporary);

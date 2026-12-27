@@ -11,7 +11,7 @@ CMake genera un target VST3 con JUCE 8.0.9. Las pruebas del núcleo se pueden co
 
 ## Carga de presets y samples
 
-`PresetLibrary` escanea recursivamente las carpetas `Presets` de cada raíz registrada. Cada entrada guarda su ruta, raíz de biblioteca y estado de favorito. Las raíces y favoritos se guardan en un archivo JSON de configuración del usuario.
+`PresetLibrary` escanea recursivamente las carpetas `Presets` de cada raíz registrada. Cada entrada guarda su ruta, raíz de biblioteca y estado de favorito. Las raíces y favoritos se guardan en un archivo JSON de configuración del usuario. Cada snapshot publicado incrementa una revisión; el editor comprueba esa revisión en su temporizador y refresca la lista lateral sin hacer E/S en el hilo de la interfaz. En Windows, la primera ejecución también busca la biblioteca incluida en `Program Files/M35 Vocal Engine`.
 
 Al cargar un preset, el worker de biblioteca lee el archivo NKA. Después, el cargador de samples resuelve las rutas y usa `AudioFormatManager` para decodificar WAV, AIFF y los formatos básicos disponibles, sin hacer esas consultas en el hilo de la interfaz. El worker crea un `Runtime` inmutable y lo publica con `std::atomic<std::shared_ptr<const Runtime>>`. Un contador de generación evita que una carga lenta pueda sobrescribir un preset más nuevo.
 

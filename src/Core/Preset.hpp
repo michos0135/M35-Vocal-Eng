@@ -99,9 +99,12 @@ struct Preset
     int slice_count = 8;
     bool favorite = false;
 
-    // Runtime locations are deliberately not written into the portable JSON.
+    // Runtime locations and import state are deliberately not written into
+    // the portable JSON. Kontakt EXHALE arrays are imported as approximations;
+    // the library assigns local samples because the NKA contains no waveform.
     std::filesystem::path source_path;
     std::filesystem::path library_root;
+    bool from_kontakt_nka = false;
 
     Json toJson() const;
     static Preset fromJson (const Json& json);

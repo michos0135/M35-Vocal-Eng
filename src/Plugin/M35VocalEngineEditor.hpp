@@ -4,6 +4,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <cstdint>
 #include <functional>
 #include <map>
 #include <memory>
@@ -17,6 +18,8 @@ public:
     void drawRotarySlider (juce::Graphics&, int x, int y, int width, int height,
                            float sliderPos, const float rotaryStartAngle,
                            const float rotaryEndAngle, juce::Slider&) override;
+    void drawButtonBackground (juce::Graphics&, juce::Button&, const juce::Colour&,
+                               bool shouldDrawButtonAsHighlighted, bool shouldDrawButtonAsDown) override;
 };
 
 class M35WaveformView final : public juce::Component
@@ -49,7 +52,9 @@ private:
     M35VocalEngineProcessor& processor;
     M35LookAndFeel lookAndFeel;
 
-    juce::Label browserTitle { "LIBRARY" };
+    juce::Label browserTitle { "PRESETS" };
+    juce::Label presetCountLabel;
+    juce::Label emptyLibraryLabel;
     juce::Label centerTitle { "SAMPLE / VOICE" };
     juce::Label effectsTitle { "EFFECTS" };
     juce::Label infoLabel;
@@ -91,6 +96,7 @@ private:
     std::map<std::string, std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment>> buttonAttachments;
 
     std::vector<m35::LibraryEntry> visibleEntries;
+    std::uint64_t observedLibraryRevision = 0;
     int selectedRow = -1;
     m35::Preset preset;
     juce::String activeLibraryRoot;

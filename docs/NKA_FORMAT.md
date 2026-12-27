@@ -1,8 +1,10 @@
-# Formato M35_NKA
+# Formatos NKA
 
-Un preset `.nka` es un documento JSON UTF-8. La extensión es una convención del navegador; el parser no espera bytes binarios ni comentarios.
+M35 guarda presets como documentos JSON UTF-8 con `format: M35_NKA`. La extensión `.nka` es una convención del navegador.
 
-## Campos principales
+El cargador también reconoce arrays EXHALE `%presets__buffer` de 3000 valores enteros para **importación aproximada**. Esos arrays no son JSON ni contienen waveform: el nombre, la categoría y el modo se leen de sus metadatos, y la biblioteca asigna samples locales. No se ejecuta KSP ni se reproduce el audio original de EXHALE; para ello hacen falta los samples extraídos y, idealmente, un render del preset desde Kontakt.
+
+## Campos principales de M35_NKA
 
 | Campo | Tipo | Descripción |
 |---|---|---|
@@ -77,4 +79,6 @@ Al importar, los samples disponibles se copian a `Samples/Imported` y el JSON se
 
 ## Validación y compatibilidad
 
-El parser rechaza JSON inválido, números no finitos, versiones desconocidas, rangos ADSR inválidos (attack/decay de 0 a 5 s y release de 0 a 8 s) y mapeos fuera de rango. El archivo se escribe primero en un temporal y después se reemplaza el destino. No se implementan ni se declaran compatibilidad con `.NKI`, `.NKSN` o `.NCW`. El escaneo las reporta como formatos propietarios no cargados, separadamente de los presets NKA válidos.
+El parser rechaza JSON inválido, números no finitos, versiones desconocidas, rangos ADSR inválidos (attack/decay de 0 a 5 s y release de 0 a 8 s) y mapeos fuera de rango. El archivo se escribe primero en un temporal y después se reemplaza el destino. La importación de arrays EXHALE exige el layout de 3000 enteros y una categoría de modo conocida; `--- SCAN ---.nka` se excluye de la lista.
+
+No se implementan ni se declaran compatibilidad con `.NKI`, `.NKSN`, `.NCW`, `.NKX` o `.NKR`. El escaneo reporta los formatos propietarios no cargados separadamente de los presets NKA válidos. La lectura de un array EXHALE es una importación aproximada y no equivale a compatibilidad con el motor de audio de EXHALE.

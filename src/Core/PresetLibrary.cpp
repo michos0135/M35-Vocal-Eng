@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <cstdlib>
 #include <fstream>
 #include <set>
@@ -43,6 +44,23 @@ std::string pathKey (const fs::path& path)
 bool hasNkaExtension (const fs::path& path)
 {
     return lowerCase (path.extension().string()) == ".nka";
+}
+
+bool hasAudioExtension (const fs::path& path)
+{
+    const auto extension = lowerCase (path.extension().string());
+    return extension == ".wav" || extension == ".aif" || extension == ".aiff";
+}
+
+std::uint32_t stableHash (const std::string& value)
+{
+    std::uint32_t hash = 2166136261u;
+    for (const auto c : value)
+    {
+        hash ^= static_cast<unsigned char> (c);
+        hash *= 16777619u;
+    }
+    return hash;
 }
 
 fs::path uniquePath (fs::path path)
@@ -124,17 +142,32 @@ PresetLibrary::PresetLibrary (fs::path settingsFile, bool asynchronous)
         if (std::find (roots_.begin(), roots_.end(), root) == roots_.end()) roots_.push_back (root);
     };
 
-    if (const auto* root = std::getenv ("M35_LIBRARY_ROOT"))
+    const auto* environmentRoot = std::getenv ("M35_LIBRARY_ROOT");
+    if (environmentRoot != nullptr && *environmentRoot != '\0')
     {
-        if (*root != '\0') addInitialRoot (root);
+        addInitialRoot (environmentRoot);
     }
     else if (roots_.empty())
     {
-        // This is useful for a source-tree build. Installed plugins can instead
-        // select their library folder explicitly from the browser.
+        // Open the source-tree library automatically when possible. The
+        // installer places the same assets in Program Files, which is the
+        // first-run location used by the Windows plugin.
         const auto current = normalPath (fs::current_path());
         if (fs::is_directory (current / "Presets") && fs::is_directory (current / "Samples"))
             addInitialRoot (current);
+#ifdef _WIN32
+        for (const char* variable : { "ProgramFiles", "ProgramFiles(x86)" })
+        {
+            if (const auto* value = std::getenv (variable); value != nullptr && *value != '\0')
+            {
+                const auto installed = fs::path (value) / "M35 Vocal Engine";
+                std::error_code error;
+                if (fs::is_directory (installed / "Presets", error)
+                    && fs::is_directory (installed / "Samples", error))
+                    addInitialRoot (installed);
+            }
+        }
+#endif
     }
 
     if (asyncRescan_.load()) enableAsyncRescan();
@@ -377,6 +410,12 @@ std::vector<fs::path> PresetLibrary::getRoots() const
     return roots_;
 }
 
+std::uint64_t PresetLibrary::getRevision() const
+{
+    std::lock_guard lock (mutex_);
+    return revision_;
+}
+
 bool PresetLibrary::addRoot (const fs::path& requestedRoot, bool persist)
 {
     auto root = normalPath (requestedRoot);
@@ -471,12 +510,14 @@ void PresetLibrary::rescanAndStore (const std::vector<fs::path>& roots)
                     continue;
                 }
                 if (! hasNkaExtension (path)) continue;
+                if (path.filename() == "--- SCAN ---.nka") continue;
                 const auto key = pathKey (path);
                 if (! seen.insert (key).second) continue;
                 try
                 {
                     auto preset = Preset::load (path);
                     preset.library_root = root;
+                    applyKontaktSamples (preset, root);
                     LibraryEntry entry { preset, normalPath (path), preset.favorite };
                     std::lock_guard lock (mutex_);
                     if (const auto favorite = favorites_.find (key); favorite != favorites_.end())
@@ -510,6 +551,7 @@ void PresetLibrary::rescanAndStore (const std::vector<fs::path>& roots)
         entries_ = std::move (found);
         categories_ = std::move (categoryNames);
         lastError_ = joinErrors (errors);
+        ++revision_;
     }
 }
 
@@ -560,6 +602,7 @@ Preset PresetLibrary::loadPreset (const fs::path& path) const
 {
     auto preset = Preset::load (path);
     preset.library_root = rootForPath (path);
+    applyKontaktSamples (preset, preset.library_root);
     std::lock_guard lock (mutex_);
     if (const auto favorite = favorites_.find (pathKey (path)); favorite != favorites_.end())
         preset.favorite = favorite->second;
@@ -590,6 +633,50 @@ fs::path PresetLibrary::resolveSample (const Preset& preset, const std::string& 
         if (fs::is_regular_file (candidate, error)) return normalPath (candidate);
     }
     return normalPath (candidates.front());
+}
+
+void PresetLibrary::applyKontaktSamples (Preset& preset, const fs::path& requestedRoot) const
+{
+    if (! preset.from_kontakt_nka || ! preset.samples.empty()) return;
+
+    auto root = ! requestedRoot.empty() ? normalPath (requestedRoot)
+                                        : rootForPath (preset.source_path);
+    if (root.empty()) root = normalPath (fs::current_path());
+    const auto samplesRoot = root / "Samples";
+    std::vector<fs::path> files;
+    std::error_code error;
+    if (fs::is_directory (samplesRoot, error))
+    {
+        for (fs::recursive_directory_iterator it (samplesRoot,
+                                                 fs::directory_options::skip_permission_denied,
+                                                 error), end;
+             it != end && ! error; it.increment (error))
+        {
+            if (it->is_regular_file() && hasAudioExtension (it->path()))
+                files.push_back (it->path());
+        }
+    }
+    if (files.empty())
+    {
+        preset.description += " No local samples found.";
+        return;
+    }
+
+    std::sort (files.begin(), files.end(), [] (const fs::path& a, const fs::path& b)
+    {
+        return a.generic_string() < b.generic_string();
+    });
+    const auto samplePath = normalPath (files[stableHash (preset.name) % files.size()]);
+    const auto relative = samplePath.lexically_relative (root);
+    const auto relativeString = relative.generic_string();
+    const auto outside = relativeString == ".." || relativeString.rfind ("../", 0) == 0;
+
+    SampleSpec sample;
+    sample.file = ! relative.empty() && ! outside ? relativeString : samplePath.generic_string();
+    sample.root_note = 60;
+    sample.volume = 0.8f;
+    sample.loop = preset.engine == EngineMode::Loops;
+    preset.samples.push_back (sample);
 }
 
 void PresetLibrary::importSamples (Preset& preset, const fs::path& sourcePreset, const fs::path& root)
@@ -752,6 +839,7 @@ void PresetLibrary::setFavorite (const fs::path& path, bool favorite)
             }
         }
         persistSettingsLocked();
+        ++revision_;
     }
 }
 

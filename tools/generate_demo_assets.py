@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Generate original, royalty-free demonstration audio and NKA presets.
+"""Generate original, royalty-free demonstration audio.
 
 The sounds are deterministic formant-synthesis sketches, not recordings of a
-performer. No network access or third-party audio is used.
+performer. The converted preset library is maintained separately by
+``convert_exhale_presets.py``. No network access or third-party audio is used.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import random
@@ -208,17 +210,27 @@ def make_presets() -> None:
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--demo-presets", action="store_true",
+        help="Also write the original nine demo presets; do not use this for the converted default library",
+    )
+    args = parser.parse_args()
     make_samples()
-    make_presets()
+    if args.demo_presets:
+        make_presets()
     for directory in [
-        "Presets/Ambient", "Presets/Choir", "Presets/Vocal Chops", "Presets/Loops",
-        "Presets/Trap", "Presets/R&B", "Presets/Experimental", "Presets/Custom",
-        "Samples/Choir", "Samples/Vocal", "Samples/Atmosphere", "Samples/Custom",
+        "Presets/Custom", "Samples/Choir", "Samples/Vocal", "Samples/Atmosphere",
+        "Samples/Loops", "Samples/Custom",
     ]:
         path = ROOT / directory
         path.mkdir(parents=True, exist_ok=True)
         (path / ".gitkeep").touch()
-    print(f"Generated {len(list((ROOT / 'Presets').rglob('*.nka')))} presets and original demo samples")
+    preset_count = len(list((ROOT / "Presets").rglob("*.nka")))
+    print(
+        f"Generated {len(list((ROOT / 'Samples').rglob('*.wav')))} original demo samples; "
+        f"preset library contains {preset_count} presets"
+    )
 
 
 if __name__ == "__main__":

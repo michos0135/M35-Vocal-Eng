@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <deque>
 #include <filesystem>
 #include <functional>
@@ -47,6 +48,9 @@ public:
     static std::filesystem::path defaultSettingsFile();
 
     std::vector<std::filesystem::path> getRoots() const;
+    // Changes whenever a rescan publishes a new snapshot. The editor uses this
+    // to refresh its list after asynchronous disk work completes.
+    std::uint64_t getRevision() const;
     bool addRoot (const std::filesystem::path& root, bool persist = true);
     bool removeRoot (const std::filesystem::path& root, bool persist = true);
     void rescan();
@@ -81,6 +85,7 @@ private:
     std::filesystem::path settingsFile_;
     std::vector<std::filesystem::path> roots_;
     std::vector<LibraryEntry> entries_;
+    std::uint64_t revision_ = 0;
     std::map<std::string, bool> favorites_;
     std::string lastError_;
     std::set<std::string> categories_ { "Custom" };
@@ -108,6 +113,7 @@ private:
     void rescanAndStore (const std::vector<std::filesystem::path>& roots);
     void importSamples (Preset& preset, const std::filesystem::path& sourcePreset,
                         const std::filesystem::path& root);
+    void applyKontaktSamples (Preset& preset, const std::filesystem::path& root) const;
 };
 
 std::string lowerCase (std::string value);
