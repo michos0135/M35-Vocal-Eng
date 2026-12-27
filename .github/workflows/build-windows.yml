@@ -1,0 +1,47 @@
+name: Build M35 Vocal Engine - Windows
+
+on:
+  push:
+    branches:
+      - arena/c3ffd8c9-m35-vocal-eng
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-windows:
+    name: Compile VST3 and run tests
+    runs-on: windows-2022
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Configure CMake
+        shell: pwsh
+        run: |
+          cmake -S . -B build-windows -G "Visual Studio 17 2022" -A x64 -DM35_BUILD_PLUGIN=ON -DM35_BUILD_TESTS=ON
+
+      - name: Build Release
+        shell: pwsh
+        run: cmake --build build-windows --config Release --parallel 2
+
+      - name: Run core tests
+        shell: pwsh
+        run: ctest --test-dir build-windows -C Release --output-on-failure
+
+      - name: Upload Windows plugin and libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: M35-Vocal-Engine-Windows-${{ github.run_number }}
+          if-no-files-found: error
+          path: |
+            build-windows/M35VocalEngine_artefacts/Release/VST3/
+            Presets/
+            Samples/
+            docs/
+            README.md
+            THIRD_PARTY.md
