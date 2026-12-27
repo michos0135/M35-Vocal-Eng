@@ -38,6 +38,7 @@ std::shared_ptr<m35::SampleData> readAudioFile (const std::filesystem::path& pat
     float* destinations[2] = { result->left.data(), result->right.empty() ? nullptr : result->right.data() };
     if (! reader->read (destinations, result->channels, 0, reader->lengthInSamples))
         throw std::runtime_error ("Audio decoding failed");
+    result->peaks = m35::computeWaveformPeaks (*result, 1024);
     return result;
 }
 
@@ -46,16 +47,32 @@ std::shared_ptr<m35::SampleData> readAudioFile (const std::filesystem::path& pat
 M35VocalEngineProcessor::M35VocalEngineProcessor()
     : apvts (*this, nullptr, "M35_PARAMETERS", createParameterLayout())
 {
-    library.rescan();
-    loaderThread = std::thread (&M35VocalEngineProcessor::loaderLoop, this);
+    try
+    {
+        library.rescan();
+        loaderThread = std::thread (&M35VocalEngineProcessor::loaderLoop, this);
 
-    const auto initialEntries = library.entries();
-    if (! initialEntries.empty()) loadPresetFile (initialEntries.front().path);
-    else loadPresetData (m35::Preset {});
+        const auto initialEntries = library.entries();
+        if (! initialEntries.empty()) loadPresetFile (initialEntries.front().path);
+        else loadPresetData (m35::Preset {});
+    }
+    catch (...)
+    {
+        {
+            std::lock_guard lock (loaderMutex);
+            loaderStopping = true;
+        }
+        loaderCondition.notify_all();
+        if (loaderThread.joinable()) loaderThread.join();
+        library.shutdown();
+        throw;
+    }
 }
 
 M35VocalEngineProcessor::~M35VocalEngineProcessor()
 {
+    library.setRescanCallback (nullptr);
+    library.shutdown();
     {
         std::lock_guard lock (loaderMutex);
         loaderStopping = true;

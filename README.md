@@ -153,6 +153,8 @@ El esquema completo, incluidos `slices`, `midi_mapping`, rangos y resolución de
 - Las voces tienen capacidad fija de 64 y `processBlock` no realiza E/S de disco.
 - El cargador trabaja en un hilo secundario y publica runtimes inmutables con `std::atomic<std::shared_ptr>`.
 - Las solicitudes de carga obsoletas se descartan para evitar condiciones de carrera.
+- Los rescans de biblioteca se ejecutan en segundo plano y las categorías se mantienen en caché para no bloquear la interfaz.
+- Los picos de waveform se calculan durante la carga asíncrona de samples, no al pulsar cada botón.
 - Cada archivo tiene un límite defensivo de 20 millones de frames para evitar asignaciones provocadas por cabeceras corruptas.
 - El time-stretch usa granos solapados cuando el factor se aleja de 1.0; no es un phase-vocoder offline.
 - En `low_pass` y `high_pass`, 0 significa bypass y 1 significa filtrado máximo.

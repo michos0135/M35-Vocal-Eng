@@ -109,21 +109,108 @@ fs::path PresetLibrary::defaultSettingsFile()
     return fs::current_path() / ".m35_vocal_engine" / "libraries.json";
 }
 
-PresetLibrary::PresetLibrary (fs::path settingsFile) : settingsFile_ (std::move (settingsFile))
+PresetLibrary::PresetLibrary (fs::path settingsFile, bool asynchronous)
+    : settingsFile_ (std::move (settingsFile)), asyncRescan_ (asynchronous)
 {
     if (settingsFile_.empty()) settingsFile_ = defaultSettingsFile();
     loadSettings();
 
+    const auto addInitialRoot = [this] (const fs::path& requestedRoot)
+    {
+        auto root = normalPath (requestedRoot);
+        std::error_code error;
+        if (! fs::is_directory (root, error)) return;
+        if (lowerCase (root.filename().string()) == "presets") root = root.parent_path();
+        if (std::find (roots_.begin(), roots_.end(), root) == roots_.end()) roots_.push_back (root);
+    };
+
     if (const auto* root = std::getenv ("M35_LIBRARY_ROOT"))
     {
-        if (*root != '\0') addRoot (root, false);
+        if (*root != '\0') addInitialRoot (root);
     }
     else if (roots_.empty())
     {
         // This is useful for a source-tree build. Installed plugins can instead
         // select their library folder explicitly from the browser.
         const auto current = normalPath (fs::current_path());
-        if (fs::is_directory (current / "Presets") && fs::is_directory (current / "Samples")) addRoot (current, false);
+        if (fs::is_directory (current / "Presets") && fs::is_directory (current / "Samples"))
+            addInitialRoot (current);
+    }
+
+    if (asyncRescan_.load()) enableAsyncRescan();
+    rescan();
+}
+
+PresetLibrary::~PresetLibrary()
+{
+    shutdown();
+}
+
+void PresetLibrary::enableAsyncRescan()
+{
+    if (rescanThread_.joinable()) return;
+    asyncRescan_ = true;
+    {
+        std::lock_guard lock (rescanMutex_);
+        rescanStopping_ = false;
+    }
+    rescanThread_ = std::thread (&PresetLibrary::rescanLoop, this);
+    rescanCondition_.notify_all();
+}
+
+void PresetLibrary::setRescanCallback (std::function<void()> callback)
+{
+    std::lock_guard lock (rescanMutex_);
+    rescanCallback_ = std::move (callback);
+}
+
+void PresetLibrary::shutdown()
+{
+    {
+        std::lock_guard lock (rescanMutex_);
+        rescanStopping_ = true;
+        rescanCallback_ = nullptr;
+    }
+    rescanCondition_.notify_all();
+    if (rescanThread_.joinable()) rescanThread_.join();
+}
+
+void PresetLibrary::rescanLoop()
+{
+    while (true)
+    {
+        {
+            std::unique_lock lock (rescanMutex_);
+            rescanCondition_.wait (lock, [this] { return rescanStopping_ || rescanRequested_; });
+            if (rescanStopping_) return;
+            rescanRequested_ = false;
+        }
+
+        try
+        {
+            rescanAndStore (getRoots());
+        }
+        catch (const std::exception& error)
+        {
+            std::lock_guard lock (mutex_);
+            lastError_ = error.what();
+        }
+        catch (...)
+        {
+            std::lock_guard lock (mutex_);
+            lastError_ = "Unknown library scan error";
+        }
+
+        std::function<void()> callback;
+        {
+            std::lock_guard lock (rescanMutex_);
+            callback = rescanCallback_;
+        }
+        if (callback)
+        {
+            try { callback(); }
+            catch (...) { /* A UI callback must not terminate the worker. */ }
+        }
     }
 }
 
@@ -218,6 +305,17 @@ bool PresetLibrary::removeRoot (const fs::path& requestedRoot, bool persist)
 
 void PresetLibrary::rescan()
 {
+    if (asyncRescan_.load())
+    {
+        {
+            std::lock_guard lock (rescanMutex_);
+            if (rescanStopping_) return;
+            rescanRequested_ = true;
+        }
+        rescanCondition_.notify_one();
+        return;
+    }
+
     std::vector<fs::path> roots;
     {
         std::lock_guard lock (mutex_);
@@ -231,12 +329,25 @@ void PresetLibrary::rescanAndStore (const std::vector<fs::path>& roots)
     std::vector<LibraryEntry> found;
     std::vector<std::string> errors;
     std::set<std::string> seen;
+    std::set<std::string> categoryNames { "Custom" };
 
     for (const auto& root : roots)
     {
         const auto scanRoot = fs::is_directory (root / "Presets") ? root / "Presets" : root;
         std::error_code error;
         if (! fs::is_directory (scanRoot, error)) continue;
+
+        const auto presetsRoot = root / "Presets";
+        std::error_code categoryError;
+        if (fs::is_directory (presetsRoot, categoryError))
+        {
+            for (fs::directory_iterator it (presetsRoot, fs::directory_options::skip_permission_denied, categoryError), end;
+                 it != end && ! categoryError; it.increment (categoryError))
+            {
+                if (it->is_directory()) categoryNames.insert (it->path().filename().string());
+            }
+        }
+
         try
         {
             for (fs::recursive_directory_iterator it (scanRoot, fs::directory_options::skip_permission_denied), end;
@@ -270,6 +381,7 @@ void PresetLibrary::rescanAndStore (const std::vector<fs::path>& roots)
                         entry.favorite = favorite->second;
                         entry.preset.favorite = favorite->second;
                     }
+                    categoryNames.insert (entry.preset.category);
                     found.push_back (std::move (entry));
                 }
                 catch (const std::exception& errorValue)
@@ -293,6 +405,7 @@ void PresetLibrary::rescanAndStore (const std::vector<fs::path>& roots)
     {
         std::lock_guard lock (mutex_);
         entries_ = std::move (found);
+        categories_ = std::move (categoryNames);
         lastError_ = joinErrors (errors);
     }
 }
@@ -324,21 +437,8 @@ std::vector<LibraryEntry> PresetLibrary::query (const std::string& search,
 
 std::vector<std::string> PresetLibrary::categories() const
 {
-    std::set<std::string> unique;
-    for (const auto& entry : entries()) unique.insert (entry.preset.category);
-    for (const auto& root : getRoots())
-    {
-        const auto presets = root / "Presets";
-        std::error_code error;
-        if (! fs::is_directory (presets, error)) continue;
-        for (fs::directory_iterator it (presets, fs::directory_options::skip_permission_denied, error), end;
-             it != end && ! error; it.increment (error))
-        {
-            if (it->is_directory()) unique.insert (it->path().filename().string());
-        }
-    }
-    unique.insert ("Custom");
-    return { unique.begin(), unique.end() };
+    std::lock_guard lock (mutex_);
+    return { categories_.begin(), categories_.end() };
 }
 
 fs::path PresetLibrary::rootForPath (const fs::path& path) const

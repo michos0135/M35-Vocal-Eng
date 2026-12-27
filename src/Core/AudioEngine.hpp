@@ -15,10 +15,15 @@ struct SampleData final
     int channels = 1;
     std::vector<float> left;
     std::vector<float> right;
+    // Precomputed by the asynchronous sample loader; the UI only resamples
+    // this small cache instead of scanning the audio file on every refresh.
+    std::vector<float> peaks;
 
     int size() const { return static_cast<int> (left.size()); }
     bool valid() const { return sampleRate > 0.0 && ! left.empty(); }
 };
+
+std::vector<float> computeWaveformPeaks (const SampleData& sample, int numberOfPeaks);
 
 struct Runtime final
 {

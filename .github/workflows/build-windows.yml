@@ -163,7 +163,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: v1.0.1
+          RELEASE_TAG: v1.0.2
           SOURCE_SHA: ${{ github.sha }}
         run: |
           $releaseArgs = @("release", "view", $env:RELEASE_TAG, "--repo", $env:GH_REPO, "--json", "id")
@@ -174,7 +174,7 @@ jobs:
               "release", "create", $env:RELEASE_TAG,
               "--repo", $env:GH_REPO,
               "--target", $env:SOURCE_SHA,
-              "--title", "M35 Vocal Engine 1.0.1 - Windows",
+              "--title", "M35 Vocal Engine 1.0.2 - Windows",
               "--notes", "Windows 10/11 build with the VST3, installer, presets, samples and documentation."
             )
             & gh @createArgs

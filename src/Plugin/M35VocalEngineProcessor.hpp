@@ -74,7 +74,7 @@ private:
         std::vector<std::filesystem::path> samplePaths;
     };
 
-    m35::PresetLibrary library;
+    m35::PresetLibrary library { std::filesystem::path {}, true };
     m35::AudioEngine engine;
     std::atomic<int> selectedSample { 0 };
 

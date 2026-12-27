@@ -4,11 +4,13 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -188,6 +190,29 @@ void testLibrary (const fs::path& temporary)
     require (fs::is_regular_file (isolatedLoaded.samples.front().file), "Unregistered-root sample exists");
 }
 
+void testAsyncLibrary (const fs::path& temporary)
+{
+    const auto root = temporary / "AsyncLibrary";
+    fs::create_directories (root / "Presets" / "Ambient");
+    auto preset = makePreset ("Async");
+    preset.save (root / "Presets" / "Ambient" / "Async.nka");
+
+    std::mutex callbackMutex;
+    std::condition_variable callbackCondition;
+    m35::PresetLibrary library (temporary / "async-settings.json", true);
+    library.setRescanCallback ([&callbackCondition] { callbackCondition.notify_all(); });
+    require (library.addRoot (root), "Add asynchronous library root");
+    {
+        std::unique_lock lock (callbackMutex);
+        const auto completed = callbackCondition.wait_for (lock, std::chrono::seconds (5), [&library]
+        {
+            return library.entries().size() == 1 && library.query ("Async").size() == 1;
+        });
+        require (completed, "Asynchronous library scan publishes presets");
+    }
+    library.shutdown();
+}
+
 void testDemoAssets (const fs::path& temporary)
 {
 #ifdef M35_SOURCE_DIR
@@ -343,6 +368,19 @@ void testAudio()
     {
         m35::AudioEngine engine;
         engine.prepare (44100.0, 512);
+        auto runtime = makeRuntime();
+        auto sample = makeSample();
+        sample->peaks = m35::computeWaveformPeaks (*sample, 32);
+        runtime->samples.front() = sample;
+        engine.setRuntime (runtime);
+        const auto peaks = engine.getPeaks (16);
+        require (peaks.size() == 16, "Cached waveform peaks have the requested size");
+        require (std::all_of (peaks.begin(), peaks.end(), [] (float value) { return value == 0.5f; }),
+                 "Cached waveform peaks preserve sample values");
+    }
+    {
+        m35::AudioEngine engine;
+        engine.prepare (44100.0, 512);
         engine.setRuntime (makeRuntime());
         auto parameters = makeParameters();
         parameters.timeStretch = 2.0f;
@@ -368,6 +406,7 @@ int main()
     {
         testJsonAndPreset (temporary);
         testLibrary (temporary);
+        testAsyncLibrary (temporary);
         testDemoAssets (temporary);
         testAudio();
         fs::current_path (previousDirectory);

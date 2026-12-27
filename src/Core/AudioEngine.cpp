@@ -49,6 +49,28 @@ float readSample (const SampleData& sample, double position, int channel)
     return a + (b - a) * fraction;
 }
 
+std::vector<float> computeWaveformPeaksImpl (const SampleData& sample, int numberOfPeaks)
+{
+    const auto count = std::clamp (numberOfPeaks, 1, 4096);
+    std::vector<float> peaks (static_cast<std::size_t> (count), 0.0f);
+    if (! sample.valid()) return peaks;
+
+    const auto length = sample.size();
+    for (int i = 0; i < count; ++i)
+    {
+        const auto begin = static_cast<std::size_t> (static_cast<long long> (i) * length / count);
+        const auto end = std::max (begin + 1, static_cast<std::size_t> (static_cast<long long> (i + 1) * length / count));
+        auto peak = 0.0f;
+        for (auto j = begin; j < std::min (end, static_cast<std::size_t> (length)); ++j)
+        {
+            const auto value = std::abs (sample.left[j]);
+            if (std::isfinite (value)) peak = std::max (peak, value);
+        }
+        peaks[static_cast<std::size_t> (i)] = peak;
+    }
+    return peaks;
+}
+
 class Biquad final
 {
 public:
@@ -689,6 +711,11 @@ float renderVoice (Voice& voice, const EngineParameters& parameters)
 
 } // namespace
 
+std::vector<float> computeWaveformPeaks (const SampleData& sample, int numberOfPeaks)
+{
+    return computeWaveformPeaksImpl (sample, numberOfPeaks);
+}
+
 struct AudioEngine::Impl final
 {
     double sampleRate = 44100.0;
@@ -919,20 +946,25 @@ struct AudioEngine::Impl final
         const auto index = std::clamp (selected, 0, static_cast<int> (currentRuntime->samples.size()) - 1);
         const auto samplePointer = currentRuntime->samples[static_cast<std::size_t> (index)];
         const auto count = std::clamp (numberOfPeaks, 1, 4096);
-        std::vector<float> peaks (static_cast<std::size_t> (count), 0.0f);
-        if (samplePointer == nullptr || ! samplePointer->valid()) return peaks;
+        if (samplePointer == nullptr || ! samplePointer->valid())
+            return std::vector<float> (static_cast<std::size_t> (count), 0.0f);
+
         const auto& sample = *samplePointer;
-        const auto length = sample.size();
+        if (sample.peaks.empty()) return computeWaveformPeaks (sample, count);
+        if (sample.peaks.size() == static_cast<std::size_t> (count)) return sample.peaks;
+
+        // Resample the loader's small cache instead of walking every audio
+        // frame whenever the editor repaints or a button is pressed.
+        const auto& cached = sample.peaks;
+        std::vector<float> result (static_cast<std::size_t> (count), 0.0f);
         for (int i = 0; i < count; ++i)
         {
-            const auto begin = static_cast<std::size_t> (static_cast<long long> (i) * length / count);
-            const auto end = std::max (begin + 1, static_cast<std::size_t> (static_cast<long long> (i + 1) * length / count));
-            auto peak = 0.0f;
-            for (auto j = begin; j < std::min (end, static_cast<std::size_t> (length)); ++j)
-                peak = std::max (peak, std::abs (sample.left[j]));
-            peaks[static_cast<std::size_t> (i)] = peak;
+            const auto begin = static_cast<std::size_t> (static_cast<long long> (i) * static_cast<long long> (cached.size()) / count);
+            const auto end = std::max (begin + 1, static_cast<std::size_t> (static_cast<long long> (i + 1) * static_cast<long long> (cached.size()) / count));
+            for (auto j = begin; j < std::min (end, cached.size()); ++j)
+                result[static_cast<std::size_t> (i)] = std::max (result[static_cast<std::size_t> (i)], cached[j]);
         }
-        return peaks;
+        return result;
     }
 };
 

@@ -444,6 +444,13 @@ M35VocalEngineEditor::M35VocalEngineEditor (M35VocalEngineProcessor& processorTo
     };
 
     juce::Component::SafePointer<M35VocalEngineEditor> safeThis (this);
+    processor.getLibrary().setRescanCallback ([safeThis]
+    {
+        juce::MessageManager::callAsync ([safeThis]
+        {
+            if (auto* self = safeThis.getComponent(); self != nullptr) self->refreshBrowser();
+        });
+    });
     processor.setPresetChangedCallback ([safeThis] (const m35::Preset& changed)
     {
         if (auto* self = safeThis.getComponent(); self != nullptr) self->refreshPreset (changed);
@@ -456,6 +463,7 @@ M35VocalEngineEditor::M35VocalEngineEditor (M35VocalEngineProcessor& processorTo
 M35VocalEngineEditor::~M35VocalEngineEditor()
 {
     stopTimer();
+    processor.getLibrary().setRescanCallback (nullptr);
     processor.setPresetChangedCallback (nullptr);
     setLookAndFeel (nullptr);
 }

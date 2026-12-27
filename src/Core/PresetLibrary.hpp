@@ -2,10 +2,15 @@
 
 #include "Preset.hpp"
 
+#include <atomic>
+#include <condition_variable>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <mutex>
+#include <set>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace m35
@@ -21,7 +26,15 @@ struct LibraryEntry
 class PresetLibrary final
 {
 public:
-    explicit PresetLibrary (std::filesystem::path settingsFile = {});
+    explicit PresetLibrary (std::filesystem::path settingsFile = {}, bool asynchronous = false);
+    ~PresetLibrary();
+
+    // Plugin instances use asynchronous rescans so disk I/O never blocks the
+    // host scanner or the editor message thread. Core users keep synchronous
+    // behavior by default.
+    void enableAsyncRescan();
+    void setRescanCallback (std::function<void()> callback);
+    void shutdown();
 
     static std::filesystem::path defaultSettingsFile();
 
@@ -62,7 +75,17 @@ private:
     std::vector<LibraryEntry> entries_;
     std::map<std::string, bool> favorites_;
     std::string lastError_;
+    std::set<std::string> categories_ { "Custom" };
 
+    std::atomic<bool> asyncRescan_ { false };
+    std::thread rescanThread_;
+    std::mutex rescanMutex_;
+    std::condition_variable rescanCondition_;
+    bool rescanRequested_ = false;
+    bool rescanStopping_ = false;
+    std::function<void()> rescanCallback_;
+
+    void rescanLoop();
     void loadSettings();
     void persistSettingsLocked() const;
     std::filesystem::path rootForPath (const std::filesystem::path& path) const;
