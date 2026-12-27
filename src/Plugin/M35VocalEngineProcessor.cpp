@@ -540,3 +540,8 @@ void M35VocalEngineProcessor::setStateInformation (const void* data, int sizeInB
     }
     catch (const std::exception& error) { setError (juce::String (error.what())); }
 }
+
+juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter()
+{
+    return new M35VocalEngineProcessor();
+}
