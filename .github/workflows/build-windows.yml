@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   build-windows:
@@ -122,3 +122,55 @@ jobs:
             docs/
             README.md
             THIRD_PARTY.md
+
+      - name: Package Windows release
+        shell: pwsh
+        run: |
+          $stage = "release-package"
+          if (Test-Path $stage) {
+            Remove-Item $stage -Recurse -Force
+          }
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item "build-windows/M35VocalEngine_artefacts/Release/VST3/M35 Vocal Engine.vst3" -Destination $stage -Recurse
+          Copy-Item "dist/M35-Vocal-Engine-Setup-Win64.exe" -Destination $stage
+          Copy-Item "Presets" -Destination $stage -Recurse
+          Copy-Item "Samples" -Destination $stage -Recurse
+          Copy-Item "docs" -Destination $stage -Recurse
+          Copy-Item "README.md", "THIRD_PARTY.md" -Destination $stage
+          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath "M35-Vocal-Engine-Windows.zip" -Force
+
+      - name: Publish Windows release assets
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: v1.0.0
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          $releaseArgs = @("release", "view", $env:RELEASE_TAG, "--repo", $env:GH_REPO, "--json", "id")
+          & gh @releaseArgs 2>$null
+          $exitCode = $LASTEXITCODE
+          if ($exitCode -ne 0) {
+            $createArgs = @(
+              "release", "create", $env:RELEASE_TAG,
+              "--repo", $env:GH_REPO,
+              "--target", $env:SOURCE_SHA,
+              "--title", "M35 Vocal Engine 1.0.0 - Windows",
+              "--notes", "Windows 10/11 build with the VST3, installer, presets, samples and documentation."
+            )
+            & gh @createArgs
+            $exitCode = $LASTEXITCODE
+          }
+          if ($exitCode -ne 0) {
+            exit $exitCode
+          }
+          $uploadArgs = @(
+            "release", "upload", $env:RELEASE_TAG,
+            "M35-Vocal-Engine-Windows.zip",
+            "dist/M35-Vocal-Engine-Setup-Win64.exe",
+            "--repo", $env:GH_REPO,
+            "--clobber"
+          )
+          & gh @uploadArgs
+          exit $LASTEXITCODE
