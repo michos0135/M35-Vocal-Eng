@@ -56,6 +56,7 @@ jobs:
           name: M35-Vocal-Engine-Build-Log-${{ github.run_number }}
           path: |
             build-windows/build.log
+            build-windows/inno-setup-install.log
             build-windows/installer.log
           if-no-files-found: warn
 
@@ -65,7 +66,25 @@ jobs:
 
       - name: Install Inno Setup in the CI runner
         shell: pwsh
-        run: winget install --id JRSoftware.InnoSetup --exact --accept-package-agreements --accept-source-agreements
+        run: |
+          $log = "build-windows/inno-setup-install.log"
+          $exitCode = 1
+          if (Get-Command choco -ErrorAction SilentlyContinue) {
+            choco install innosetup --yes --no-progress --limit-output > $log 2>&1
+            $exitCode = $LASTEXITCODE
+          }
+          if ($exitCode -ne 0 -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+            winget install --id JRSoftware.InnoSetup --exact --source winget --accept-package-agreements --accept-source-agreements >> $log 2>&1
+            $exitCode = $LASTEXITCODE
+          }
+          Get-Content $log
+          if ($exitCode -ne 0) {
+            Get-Content $log | Select-Object -Last 80 | ForEach-Object {
+              $message = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              Write-Host "::error::$message"
+            }
+            exit $exitCode
+          }
 
       - name: Build Windows installer
         shell: pwsh
