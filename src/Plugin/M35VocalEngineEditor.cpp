@@ -150,6 +150,7 @@ void M35LookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int widt
 
 void M35WaveformView::setPeaks (std::vector<float> newPeaks)
 {
+    if (peaks == newPeaks) return;
     peaks = std::move (newPeaks);
     repaint();
 }
@@ -193,8 +194,8 @@ M35VocalEngineEditor::M35VocalEngineEditor (M35VocalEngineProcessor& processorTo
     canvas.setBounds (0, 0, 1400, 900);
     canvas.setTransform (juce::AffineTransform::scale (uiScale));
     juce::AudioProcessorEditor::addAndMakeVisible (canvas);
-    setResizable (true, true);
-    setResizeLimits (1050, 675, 1400, 900);
+    // Keep the original fixed-size editor behaviour. Adding a resizable corner
+    // and constraints can make FL Studio's VST3 wrapper repeatedly resize it.
     setSize (1050, 675); // 75% of the 1400x900 design canvas
 
     for (auto* label : { &browserTitle, &centerTitle, &effectsTitle })
@@ -681,9 +682,10 @@ void M35VocalEngineEditor::refreshBrowser()
     categoryBox.setSelectedId (selectedId.getIntValue(), juce::dontSendNotification);
 
     const auto category = categoryBox.getSelectedId() == 1 ? juce::String() : categoryBox.getText();
-    const auto totalEntries = processor.getLibrary().entries().size();
+    std::size_t totalEntries = 0;
     visibleEntries = processor.getLibrary().query (searchEditor.getText().toStdString(),
-                                                   category.toStdString(), favoritesOnlyButton.getToggleState());
+                                                   category.toStdString(), favoritesOnlyButton.getToggleState(),
+                                                   &totalEntries);
     selectedRow = -1;
     const auto currentPath = processor.getCurrentPresetPath();
     for (std::size_t i = 0; i < visibleEntries.size(); ++i)
@@ -740,7 +742,8 @@ void M35VocalEngineEditor::refreshPreset (const m35::Preset& changed)
                                juce::dontSendNotification);
     infoLabel.setText (juce::String (changed.description) + "\n" + juce::String (changed.samples.size()) + " layer(s)  |  "
                        + juce::String::fromUTF8 (changed.category.c_str()), juce::dontSendNotification);
-    statusLabel.setText (processor.getLastError().isNotEmpty() ? processor.getLastError()
+    const auto error = processor.getLastError();
+    statusLabel.setText (error.isNotEmpty() ? error
                        : juce::String::fromUTF8 (processor.getCurrentPresetPath().string().c_str()), juce::dontSendNotification);
     waveform.setPeaks (processor.getWaveformPeaks (160));
 }
@@ -923,7 +926,8 @@ void M35VocalEngineEditor::timerCallback()
     if (processor.getLibrary().getRevision() != observedLibraryRevision) refreshBrowser();
     waveform.setPeaks (processor.getWaveformPeaks (160));
     const auto error = processor.getLastError();
-    if (error.isNotEmpty()) statusLabel.setText (error, juce::dontSendNotification);
+    if (error.isNotEmpty() && statusLabel.getText() != error)
+        statusLabel.setText (error, juce::dontSendNotification);
 }
 
 void M35VocalEngineEditor::paint (juce::Graphics& g)
@@ -967,10 +971,20 @@ void M35VocalEngineEditor::resized()
 {
     constexpr int designWidth = 1400;
     constexpr int designHeight = 900;
-    uiScale = juce::jmin (static_cast<float> (getWidth()) / designWidth,
-                          static_cast<float> (getHeight()) / designHeight);
-    canvas.setTransform (juce::AffineTransform::scale (uiScale));
-    canvas.setBounds (0, 0, designWidth, designHeight);
+    // VST3 hosts can briefly report an empty rectangle while attaching a view.
+    // A zero scale makes the canvas transform non-invertible and can stall the
+    // Windows graphics path; wait for the next valid host size instead.
+    if (getWidth() <= 0 || getHeight() <= 0) return;
+    const auto newScale = juce::jlimit (0.01f, 4.0f,
+        juce::jmin (static_cast<float> (getWidth()) / designWidth,
+                    static_cast<float> (getHeight()) / designHeight));
+    if (std::abs (newScale - uiScale) > 0.0001f)
+    {
+        uiScale = newScale;
+        canvas.setTransform (juce::AffineTransform::scale (uiScale));
+    }
+    if (canvas.getWidth() != designWidth || canvas.getHeight() != designHeight)
+        canvas.setBounds (0, 0, designWidth, designHeight);
 
     auto area = canvas.getLocalBounds().reduced (10);
     area.removeFromTop (42);

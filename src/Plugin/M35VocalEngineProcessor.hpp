@@ -18,7 +18,8 @@
 class M35VocalEngineEditor;
 
 class M35VocalEngineProcessor final : public juce::AudioProcessor,
-                                      private juce::AsyncUpdater
+                                      private juce::AsyncUpdater,
+                                      private juce::Timer
 {
 public:
     M35VocalEngineProcessor();
@@ -94,8 +95,16 @@ private:
     // message thread can run after the host has finished constructing the VST3.
     std::atomic<bool> initializing { true };
     std::atomic<bool> initialLoadPending { true };
+    std::mutex initialLoadMutex;
+    std::shared_ptr<m35::Preset> initialPreset;
+    std::string initialLoadError;
+    bool initialLoadScheduled = false;
+    bool initialLoadReady = false;
+    bool initialLoadDestroying = false;
 
     void handleAsyncUpdate() override;
+    void timerCallback() override;
+    void loadInitialPresetOnWorker (const std::filesystem::path& path);
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     m35::EngineParameters readParameters() const;
     void synchronizePresetFromParameters (m35::Preset& preset) const;

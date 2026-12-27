@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <filesystem>
@@ -56,9 +57,12 @@ public:
     void rescan();
 
     std::vector<LibraryEntry> entries() const;
+    // When totalEntries is supplied, it describes the same snapshot as the
+    // returned filtered entries, even if a rescan publishes immediately after.
     std::vector<LibraryEntry> query (const std::string& search = {},
                                      const std::string& category = {},
-                                     bool favoritesOnly = false) const;
+                                     bool favoritesOnly = false,
+                                     std::size_t* totalEntries = nullptr) const;
     std::vector<std::string> categories() const;
 
     Preset loadPreset (const std::filesystem::path& path) const;

@@ -54,6 +54,9 @@ M35VocalEngineProcessor::M35VocalEngineProcessor()
 
         // Do not scan, decode a preset, or notify parameters from the VST3
         // constructor. AsyncUpdater runs on the message thread after creation.
+        // The timer is a fallback for hosts that drop an early async message;
+        // handleAsyncUpdate waits for the first completed library scan.
+        startTimerHz (10);
         triggerAsyncUpdate();
     }
     catch (...)
@@ -69,15 +72,97 @@ M35VocalEngineProcessor::M35VocalEngineProcessor()
     }
 }
 
+void M35VocalEngineProcessor::timerCallback()
+{
+    handleAsyncUpdate();
+}
+
 void M35VocalEngineProcessor::handleAsyncUpdate()
 {
-    if (! initialLoadPending.exchange (false)) return;
+    if (! initialLoadPending.load())
+    {
+        stopTimer();
+        return;
+    }
+
+    // The library is asynchronous. An empty entries() result can mean either
+    // "scan still running" or "scan finished with no presets"; revision zero
+    // distinguishes those cases. Do not permanently load an empty Untitled
+    // preset merely because the first async message arrived too early.
+    if (library.getRevision() == 0)
+    {
+        startTimerHz (10);
+        return;
+    }
+
+    std::shared_ptr<m35::Preset> loaded;
+    std::string loadError;
+    bool ready = false;
+    bool scheduled = false;
+    {
+        std::lock_guard lock (initialLoadMutex);
+        ready = initialLoadReady;
+        scheduled = initialLoadScheduled;
+        if (ready)
+        {
+            loaded = initialPreset;
+            loadError = initialLoadError;
+        }
+    }
+
+    if (! ready && scheduled)
+    {
+        startTimerHz (10);
+        return;
+    }
+
+    if (! ready)
+    {
+        // Do not hold initialLoadMutex while calling into the library: the
+        // worker takes these locks in the opposite order while loading a file.
+        const auto initialEntries = library.entries();
+        bool waiting = false;
+        bool schedule = false;
+        std::filesystem::path path;
+        {
+            std::lock_guard lock (initialLoadMutex);
+            waiting = initialLoadScheduled;
+            if (! waiting && ! initialEntries.empty())
+            {
+                initialLoadScheduled = true;
+                schedule = true;
+                path = initialEntries.front().path;
+            }
+        }
+
+        if (waiting)
+        {
+            // The worker will trigger another update when the file is ready.
+            // Keep the timer as a fallback if the host drops that message.
+            startTimerHz (10);
+            return;
+        }
+        if (schedule)
+        {
+            library.runAsync ([this, path] { loadInitialPresetOnWorker (path); });
+            startTimerHz (10);
+            return;
+        }
+        // A completed scan with no presets is a valid empty initial state.
+    }
+
+    if (! initialLoadPending.exchange (false))
+    {
+        stopTimer();
+        return;
+    }
+    stopTimer();
 
     try
     {
-        const auto initialEntries = library.entries();
-        if (! initialEntries.empty()) loadPresetFile (initialEntries.front().path);
+        if (ready && loaded != nullptr) loadPresetData (*loaded);
         else loadPresetData (m35::Preset {});
+        if (! loadError.empty()) setError (juce::String::fromUTF8 (loadError.c_str()));
     }
     catch (const std::exception& error)
     {
@@ -91,11 +176,52 @@ void M35VocalEngineProcessor::handleAsyncUpdate()
     initializing = false;
 }
 
+void M35VocalEngineProcessor::loadInitialPresetOnWorker (const std::filesystem::path& path)
+{
+    std::shared_ptr<m35::Preset> loaded;
+    std::string error;
+    try
+    {
+        loaded = std::make_shared<m35::Preset> (library.loadPreset (path));
+    }
+    catch (const std::exception& exception)
+    {
+        error = exception.what();
+    }
+    catch (...)
+    {
+        error = "Could not load the initial preset";
+    }
+
+    bool notify = false;
+    {
+        std::lock_guard lock (initialLoadMutex);
+        if (! initialLoadDestroying && initialLoadPending.load())
+        {
+            initialPreset = std::move (loaded);
+            initialLoadError = std::move (error);
+            initialLoadReady = true;
+            notify = true;
+        }
+    }
+    if (notify) triggerAsyncUpdate();
+}
+
 M35VocalEngineProcessor::~M35VocalEngineProcessor()
 {
+    {
+        std::lock_guard lock (initialLoadMutex);
+        initialLoadDestroying = true;
+        initialLoadPending = false;
+    }
+    stopTimer();
     cancelPendingUpdate();
     library.setRescanCallback (nullptr);
+    // Joining the library worker also waits for an in-flight initial preset
+    // read. It will not post another update because initialLoadDestroying is set.
     library.shutdown();
+    cancelPendingUpdate();
+    stopTimer();
     {
         std::lock_guard lock (loaderMutex);
         loaderStopping = true;
@@ -366,6 +492,16 @@ void M35VocalEngineProcessor::loadPresetFile (const std::filesystem::path& path)
 
 void M35VocalEngineProcessor::loadPresetData (const m35::Preset& preset, bool applyParameters)
 {
+    // An explicit preset selection supersedes the deferred first-run load.
+    // The initial handler clears this flag before calling here, so this branch
+    // is only taken for loads requested elsewhere.
+    if (initialLoadPending.exchange (false))
+    {
+        initializing = false;
+        stopTimer();
+        cancelPendingUpdate();
+    }
+
     {
         std::lock_guard lock (stateMutex);
         currentPreset = preset;
@@ -634,6 +770,7 @@ void M35VocalEngineProcessor::setStateInformation (const void* data, int sizeInB
     // A restored project takes precedence over the deferred first-run preset.
     initialLoadPending = false;
     initializing = false;
+    stopTimer();
     cancelPendingUpdate();
 
     const auto savedStateType = apvts.state.getType();

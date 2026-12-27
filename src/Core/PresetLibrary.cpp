@@ -563,12 +563,15 @@ std::vector<LibraryEntry> PresetLibrary::entries() const
 
 std::vector<LibraryEntry> PresetLibrary::query (const std::string& search,
                                                  const std::string& category,
-                                                 bool favoritesOnly) const
+                                                 bool favoritesOnly,
+                                                 std::size_t* totalEntries) const
 {
     const auto needle = lowerCase (search);
     const auto wantedCategory = lowerCase (category);
+    const auto source = entries();
+    if (totalEntries != nullptr) *totalEntries = source.size();
     std::vector<LibraryEntry> result;
-    for (const auto& entry : entries())
+    for (const auto& entry : source)
     {
         if (favoritesOnly && ! entry.favorite) continue;
         if (! wantedCategory.empty() && wantedCategory != "all" && wantedCategory != "*"
