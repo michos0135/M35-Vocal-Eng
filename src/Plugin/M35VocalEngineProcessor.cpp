@@ -55,6 +55,7 @@ M35VocalEngineProcessor::M35VocalEngineProcessor()
         const auto initialEntries = library.entries();
         if (! initialEntries.empty()) loadPresetFile (initialEntries.front().path);
         else loadPresetData (m35::Preset {});
+        initializing = false;
     }
     catch (...)
     {
@@ -235,7 +236,11 @@ void M35VocalEngineProcessor::setParameter (const char* id, double value)
     // continuations. Calling setValueNotifyingHost directly from a button
     // callback can re-enter the host while FL Studio is still dispatching it.
     if (auto* parameter = apvts.getParameter (id))
-        parameter->setValueNotifyingHost (parameter->convertTo0to1 (static_cast<float> (value)));
+    {
+        const auto normalized = parameter->convertTo0to1 (static_cast<float> (value));
+        if (initializing) parameter->setValue (normalized);
+        else parameter->setValueNotifyingHost (normalized);
+    }
 }
 
 void M35VocalEngineProcessor::applyPresetToParameters (const m35::Preset& preset)

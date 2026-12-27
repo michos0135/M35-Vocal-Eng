@@ -51,12 +51,13 @@ private:
 
     M35VocalEngineProcessor& processor;
     M35LookAndFeel lookAndFeel;
+    juce::Component canvas;
 
-    juce::Label browserTitle { "PRESETS" };
+    juce::Label browserTitle { "PRESET LIBRARY" };
     juce::Label presetCountLabel;
     juce::Label emptyLibraryLabel;
-    juce::Label centerTitle { "SAMPLE / VOICE" };
-    juce::Label effectsTitle { "EFFECTS" };
+    juce::Label centerTitle { "VOICE / SAMPLE" };
+    juce::Label effectsTitle { "EFFECTS / MIX" };
     juce::Label infoLabel;
     juce::Label statusLabel;
 
@@ -107,6 +108,7 @@ private:
     juce::Rectangle<int> centerBounds;
     juce::Rectangle<int> effectsBounds;
     juce::Rectangle<int> footerBounds;
+    float uiScale = 0.75f;
 
     juce::Slider& addControl (const std::string& id, const juce::String& name, bool linear = false);
     juce::Label& addLabel (juce::Label& label);

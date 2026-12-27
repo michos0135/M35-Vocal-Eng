@@ -89,6 +89,10 @@ private:
     std::deque<LoadRequest> loadQueue;
     bool loaderStopping = false;
     std::atomic<std::uint64_t> loadGeneration { 0 };
+    // Host parameter notifications are unsafe while the processor is being
+    // constructed by a host such as FL Studio. Initial values are applied
+    // silently; later preset loads use the normal host-notifying path.
+    bool initializing = true;
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
     m35::EngineParameters readParameters() const;
