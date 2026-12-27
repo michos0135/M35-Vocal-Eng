@@ -27,7 +27,35 @@ jobs:
 
       - name: Build Release
         shell: pwsh
-        run: cmake --build build-windows --config Release --parallel 2
+        run: |
+          $log = "build-windows/build.log"
+          cmake --build build-windows --config Release --parallel 2 > $log 2>&1
+          $exitCode = $LASTEXITCODE
+          Get-Content $log
+          if ($exitCode -ne 0) {
+            $lines = Get-Content $log
+            $errorLines = $lines | Where-Object { $_ -match 'error|fatal|C[0-9]{4}|FAILED' }
+            if ($errorLines) {
+              $errorLines | ForEach-Object {
+                $message = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+                Write-Host "::error::$message"
+              }
+            } else {
+              $lines | Select-Object -Last 80 | ForEach-Object {
+                $message = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+                Write-Host "::error::$message"
+              }
+            }
+            exit $exitCode
+          }
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: M35-Vocal-Engine-Build-Log-${{ github.run_number }}
+          path: build-windows/build.log
+          if-no-files-found: warn
 
       - name: Run core tests
         shell: pwsh
