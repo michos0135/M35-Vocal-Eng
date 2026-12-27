@@ -170,7 +170,7 @@ Se incluyen 9 presets y 8 samples sintetizados originales. El script generador n
 
 ## Instalador Windows
 
-El workflow de GitHub Actions instala Inno Setup únicamente en el runner y genera `dist/M35-Vocal-Engine-Setup-Win64.exe`. El `.exe` se descarga desde el artefacto de Actions; el script fuente está en `installer/Windows/M35VocalEngine.iss` y el instalador incluye el VST3, presets, samples y documentación.
+El workflow de GitHub Actions instala Inno Setup únicamente en el runner y genera `dist/M35-Vocal-Engine-Setup-Win64.exe`. El `.exe` se descarga desde la release de GitHub; el script fuente está en `installer/Windows/M35VocalEngine.iss`. El instalador incluye el VST3, presets, samples y documentación, y copia el VST3 también a `C:\Program Files\Common Files\VST3` para que FL Studio pueda escanearlo.
 
 ## Terceros
 

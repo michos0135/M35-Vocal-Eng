@@ -18,8 +18,11 @@ presets, los samples y la documentación.
 
 El script empaqueta recursivamente el paquete `M35 Vocal Engine.vst3` y las
 carpetas `Presets` y `Samples`, además del README, `THIRD_PARTY.md` y la
-documentación. Después de instalar, abra el plugin en FL Studio, seleccione la
-carpeta de instalación como biblioteca con **LIBRARY** y pulse **RESCAN**.
+documentación. Además de la carpeta de la aplicación, instala una copia del VST3
+en `C:\Program Files\Common Files\VST3`, que es la carpeta que FL Studio suele
+escanear. Después de instalar, reinicie FL Studio y, si es necesario, use
+**Options → File settings → Manage plugins** para volver a escanear. Seleccione
+la carpeta de la aplicación como biblioteca con **LIBRARY** y pulse **RESCAN**.
 
 La validación del instalador y del plugin dentro de FL Studio debe realizarse en
 Windows 10/11; la compilación en Actions no confirma por sí sola el funcionamiento

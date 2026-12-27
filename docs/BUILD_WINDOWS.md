@@ -67,7 +67,10 @@ usuario o de documentos.
 El script fuente es `installer/Windows/M35VocalEngine.iss`. Actions instala Inno
 Setup solamente en el runner; no requiere que usted instale Inno Setup o un
 compilador en su PC. El instalador incluye el paquete VST3 completo, presets,
-samples, README, `THIRD_PARTY.md` y documentación.
+samples, README, `THIRD_PARTY.md` y documentación. Además de la carpeta de la
+aplicación, copia el VST3 en `C:\Program Files\Common Files\VST3` para que FL
+Studio pueda encontrarlo; después reinicie FL Studio y vuelva a escanear los
+plugins si hace falta.
 
 ## Verificación en FL Studio
 

@@ -49,6 +49,15 @@ jobs:
             exit $exitCode
           }
 
+      - name: Validate VST3 bundle
+        shell: pwsh
+        run: |
+          $binary = "build-windows/M35VocalEngine_artefacts/Release/VST3/M35 Vocal Engine.vst3/Contents/x86_64-win/M35 Vocal Engine.vst3"
+          if (-not (Test-Path $binary -PathType Leaf)) {
+            throw "The x86_64-win VST3 binary is missing from the bundle"
+          }
+          Get-Item $binary | Select-Object FullName, Length
+
       - name: Upload build log
         if: always()
         uses: actions/upload-artifact@v4
@@ -137,6 +146,15 @@ jobs:
           Copy-Item "Samples" -Destination $stage -Recurse
           Copy-Item "docs" -Destination $stage -Recurse
           Copy-Item "README.md", "THIRD_PARTY.md" -Destination $stage
+          $requiredFiles = @(
+            (Join-Path $stage "M35 Vocal Engine.vst3/Contents/x86_64-win/M35 Vocal Engine.vst3"),
+            (Join-Path $stage "M35-Vocal-Engine-Setup-Win64.exe")
+          )
+          foreach ($file in $requiredFiles) {
+            if (-not (Test-Path $file -PathType Leaf)) {
+              throw "Required release file is missing: $file"
+            }
+          }
           Compress-Archive -Path (Join-Path $stage "*") -DestinationPath "M35-Vocal-Engine-Windows.zip" -Force
 
       - name: Publish Windows release assets
@@ -145,7 +163,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: v1.0.0
+          RELEASE_TAG: v1.0.1
           SOURCE_SHA: ${{ github.sha }}
         run: |
           $releaseArgs = @("release", "view", $env:RELEASE_TAG, "--repo", $env:GH_REPO, "--json", "id")
@@ -156,7 +174,7 @@ jobs:
               "release", "create", $env:RELEASE_TAG,
               "--repo", $env:GH_REPO,
               "--target", $env:SOURCE_SHA,
-              "--title", "M35 Vocal Engine 1.0.0 - Windows",
+              "--title", "M35 Vocal Engine 1.0.1 - Windows",
               "--notes", "Windows 10/11 build with the VST3, installer, presets, samples and documentation."
             )
             & gh @createArgs
