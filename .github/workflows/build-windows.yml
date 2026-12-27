@@ -174,8 +174,8 @@ jobs:
               "release", "create", $env:RELEASE_TAG,
               "--repo", $env:GH_REPO,
               "--target", $env:SOURCE_SHA,
-              "--title", "M35 Vocal Engine 1.0.2 - Windows",
-              "--notes", "Windows 10/11 build with the VST3, installer, presets, samples and documentation."
+              "--title", "M35 Vocal Engine 1.0.3 - Windows",
+              "--notes", "Windows 10/11 build with non-blocking library button operations, the VST3, installer, presets, samples and documentation."
             )
             & gh @createArgs
             $exitCode = $LASTEXITCODE

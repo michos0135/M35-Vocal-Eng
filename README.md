@@ -154,6 +154,7 @@ El esquema completo, incluidos `slices`, `midi_mapping`, rangos y resolución de
 - El cargador trabaja en un hilo secundario y publica runtimes inmutables con `std::atomic<std::shared_ptr>`.
 - Las solicitudes de carga obsoletas se descartan para evitar condiciones de carrera.
 - Los rescans de biblioteca se ejecutan en segundo plano y las categorías se mantienen en caché para no bloquear la interfaz.
+- Importar, guardar, guardar como, duplicar, eliminar y copiar samples se encola en el worker de biblioteca; la GUI y las notificaciones al host se publican mediante el hilo de mensajes de JUCE.
 - Los picos de waveform se calculan durante la carga asíncrona de samples, no al pulsar cada botón.
 - Cada archivo tiene un límite defensivo de 20 millones de frames para evitar asignaciones provocadas por cabeceras corruptas.
 - El time-stretch usa granos solapados cuando el factor se aleja de 1.0; no es un phase-vocoder offline.
@@ -166,7 +167,7 @@ ctest --test-dir build-core --output-on-failure
 python3 tools/generate_demo_assets.py
 ```
 
-Las pruebas cubren JSON/NKA y números no finitos, bibliotecas, favoritos, importación, rutas entre bibliotecas y fuera de registros, los tres motores, release, estéreo, conversión de sample rate, EQ, time-stretch granular y samples ausentes. También comprueban que los presets incluidos encuentran sus samples. Además de CTest, el núcleo se puede ejecutar con AddressSanitizer y UndefinedBehaviorSanitizer.
+Las pruebas cubren JSON/NKA y números no finitos, bibliotecas, favoritos, importación, rutas entre bibliotecas y fuera de registros, tareas asíncronas de biblioteca y sus errores/cierre, los tres motores, release, estéreo, conversión de sample rate, EQ, time-stretch granular y samples ausentes. También comprueban que los presets incluidos encuentran sus samples. Además de CTest, el núcleo se puede ejecutar con AddressSanitizer y UndefinedBehaviorSanitizer.
 
 Se incluyen 9 presets y 8 samples sintetizados originales. El script generador no descarga ni utiliza grabaciones de terceros.
 

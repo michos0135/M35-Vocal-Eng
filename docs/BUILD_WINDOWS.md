@@ -78,6 +78,7 @@ plugins si hace falta.
   VST3.
 - Compruebe que **M35 Vocal Engine** aparece como instrumento y acepta MIDI.
 - Seleccione la biblioteca y pulse **RESCAN**.
+- Pruebe **IMPORT**, **SAVE**, **SAVE AS**, **DUPLICATE**, **DELETE** y **ADD SAMPLE**; la interfaz debe responder mientras el worker termina la operación.
 - Cargue `Etherium.nka`, toque notas y modifique un efecto con automatización.
 - Guarde y reabra el proyecto para comprobar la recuperación del preset, las
   rutas y los parámetros.

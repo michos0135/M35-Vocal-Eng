@@ -1,7 +1,7 @@
 ; M35 Vocal Engine - Inno Setup 6
 ; Build the VST3 first, then run: iscc installer\Windows\M35VocalEngine.iss
 #define MyAppName "M35 Vocal Engine"
-#define MyAppVersion "1.0.2"
+#define MyAppVersion "1.0.3"
 #define MyAppPublisher "M35"
 #define MyAppId "{{7E4C0E35-3500-4C35-A35E-35C0FFEE0001}}"
 

@@ -255,13 +255,16 @@ M35VocalEngineEditor::M35VocalEngineEditor (M35VocalEngineProcessor& processorTo
     sampleBox.onChange = [this]
     {
         if (updating || sampleBox.getSelectedId() <= 0) return;
-        processor.setSelectedSample (sampleBox.getSelectedId() - 1);
-        waveform.setPeaks (processor.getWaveformPeaks (160));
+        const auto index = sampleBox.getSelectedId() - 1;
+        runOnMessageThread ([index] (M35VocalEngineEditor& editor)
+        {
+            editor.processor.setSelectedSample (index);
+            editor.waveform.setPeaks (editor.processor.getWaveformPeaks (160));
+        });
     };
     rescanButton.onClick = [this]
     {
-        processor.rescanLibrary();
-        refreshAfterLibraryChange();
+        runLibraryOperation ([] (m35::PresetLibrary& library) { library.rescan(); });
     };
     libraryButton.onClick = [this]
     {
@@ -272,12 +275,18 @@ M35VocalEngineEditor::M35VocalEngineEditor (M35VocalEngineProcessor& processorTo
             {
                 if (auto* self = safeThis.getComponent(); self != nullptr && chooser.getResult() != juce::File())
                 {
-                    if (self->processor.addLibraryRoot (chooser.getResult().getFullPathName()))
-                    {
-                        self->activeLibraryRoot = chooser.getResult().getFullPathName();
-                        self->refreshAfterLibraryChange();
-                    }
-                    else self->showError ("Could not add the selected library");
+                    const auto path = chooser.getResult().getFullPathName();
+                    self->runLibraryOperation (
+                        [path] (m35::PresetLibrary& library)
+                        {
+                            if (! library.addRoot (std::filesystem::path (path.toStdString())))
+                                throw std::runtime_error ("Library folder does not exist");
+                        },
+                        [path] (M35VocalEngineEditor& editor, const std::string&)
+                        {
+                            editor.activeLibraryRoot = path;
+                            editor.refreshBrowser();
+                        });
                 }
             });
     };
@@ -290,14 +299,21 @@ M35VocalEngineEditor::M35VocalEngineEditor (M35VocalEngineProcessor& processorTo
             {
                 auto* self = safeThis.getComponent();
                 if (self == nullptr || chooser.getResults().isEmpty()) return;
-                try
-                {
-                    const auto imported = self->processor.getLibrary().importFile (
-                        fromJuceFile (chooser.getResult()), self->importRoot().toStdString(), "Custom");
-                    self->processor.loadPresetFile (imported);
-                    self->refreshAfterLibraryChange();
-                }
-                catch (const std::exception& error) { self->showError (error.what()); }
+                const auto source = fromJuceFile (chooser.getResult());
+                const auto root = self->importRoot().toStdString();
+                auto loaded = std::make_shared<m35::Preset>();
+                self->runLibraryOperation (
+                    [source, root, loaded] (m35::PresetLibrary& library)
+                    {
+                        std::filesystem::create_directories (root);
+                        const auto imported = library.importFile (source, root, "Custom");
+                        *loaded = library.loadPreset (imported);
+                    },
+                    [loaded] (M35VocalEngineEditor& editor, const std::string&)
+                    {
+                        editor.processor.loadPresetData (*loaded);
+                        editor.refreshAfterLibraryChange();
+                    });
             });
     };
     importFolderButton.onClick = [this]
@@ -309,14 +325,21 @@ M35VocalEngineEditor::M35VocalEngineEditor (M35VocalEngineProcessor& processorTo
             {
                 auto* self = safeThis.getComponent();
                 if (self == nullptr || chooser.getResult() == juce::File()) return;
-                try
-                {
-                    const auto imported = self->processor.getLibrary().importFolder (
-                        fromJuceFile (chooser.getResult()), self->importRoot().toStdString(), "");
-                    if (! imported.empty()) self->processor.loadPresetFile (imported.front());
-                    self->refreshAfterLibraryChange();
-                }
-                catch (const std::exception& error) { self->showError (error.what()); }
+                const auto source = fromJuceFile (chooser.getResult());
+                const auto root = self->importRoot().toStdString();
+                auto loaded = std::make_shared<std::vector<m35::Preset>>();
+                self->runLibraryOperation (
+                    [source, root, loaded] (m35::PresetLibrary& library)
+                    {
+                        std::filesystem::create_directories (root);
+                        const auto imported = library.importFolder (source, root, "");
+                        if (! imported.empty()) loaded->push_back (library.loadPreset (imported.front()));
+                    },
+                    [loaded] (M35VocalEngineEditor& editor, const std::string&)
+                    {
+                        if (! loaded->empty()) editor.processor.loadPresetData (loaded->front());
+                        editor.refreshAfterLibraryChange();
+                    });
             });
     };
     newCategoryButton.onClick = [this]
@@ -325,8 +348,11 @@ M35VocalEngineEditor::M35VocalEngineEditor (M35VocalEngineProcessor& processorTo
         {
             const auto name = categoryNameEditor.getText().trim();
             if (name.isEmpty()) { showError ("Enter a category name first"); return; }
-            processor.getLibrary().createCategory (importRoot().toStdString(), name.toStdString());
-            refreshAfterLibraryChange();
+            const auto root = importRoot().toStdString();
+            runLibraryOperation ([root, name] (m35::PresetLibrary& library)
+            {
+                library.createCategory (root, name.toStdString());
+            });
         }
         catch (const std::exception& error) { showError (error.what()); }
     };
@@ -335,20 +361,38 @@ M35VocalEngineEditor::M35VocalEngineEditor (M35VocalEngineProcessor& processorTo
         if (selectedRow < 0 || selectedRow >= static_cast<int> (visibleEntries.size())) return;
         const auto path = visibleEntries[static_cast<std::size_t> (selectedRow)].path;
         const auto favorite = ! visibleEntries[static_cast<std::size_t> (selectedRow)].favorite;
-        processor.getLibrary().setFavorite (path, favorite);
-        refreshBrowser();
+        runLibraryOperation ([path, favorite] (m35::PresetLibrary& library)
+        {
+            library.setFavorite (path, favorite);
+        });
     };
 
     newPresetButton.onClick = [this]
     {
-        processor.newPreset();
-        refreshBrowser();
+        runOnMessageThread ([] (M35VocalEngineEditor& editor)
+        {
+            editor.processor.newPreset();
+            editor.refreshBrowser();
+        });
     };
     savePresetButton.onClick = [this]
     {
         if (! syncPresetFromEditor()) return;
-        if (processor.savePreset (preset).empty()) showError (processor.getLastError());
-        else refreshAfterLibraryChange();
+        const auto saved = preset;
+        const auto selected = processor.getSelectedSample();
+        auto loaded = std::make_shared<m35::Preset>();
+        runLibraryOperation (
+            [saved, loaded] (m35::PresetLibrary& library)
+            {
+                const auto path = library.savePreset (saved);
+                *loaded = library.loadPreset (path);
+            },
+            [loaded, selected] (M35VocalEngineEditor& editor, const std::string&)
+            {
+                editor.processor.loadPresetData (*loaded);
+                editor.processor.setSelectedSample (selected);
+                editor.refreshAfterLibraryChange();
+            });
     };
     saveAsButton.onClick = [this]
     {
@@ -362,14 +406,43 @@ M35VocalEngineEditor::M35VocalEngineEditor (M35VocalEngineProcessor& processorTo
                 if (self == nullptr || chooser.getResult() == juce::File()) return;
                 auto path = fromJuceFile (chooser.getResult());
                 if (path.extension().empty()) path.replace_extension (".nka");
-                if (self->processor.savePreset (self->preset, path).empty()) self->showError (self->processor.getLastError());
-                else self->refreshAfterLibraryChange();
+                const auto saved = self->preset;
+                const auto selected = self->processor.getSelectedSample();
+                auto loaded = std::make_shared<m35::Preset>();
+                self->runLibraryOperation (
+                    [saved, path, loaded] (m35::PresetLibrary& library)
+                    {
+                        const auto savedPath = library.savePreset (saved, path);
+                        *loaded = library.loadPreset (savedPath);
+                    },
+                    [loaded, selected] (M35VocalEngineEditor& editor, const std::string&)
+                    {
+                        editor.processor.loadPresetData (*loaded);
+                        editor.processor.setSelectedSample (selected);
+                        editor.refreshAfterLibraryChange();
+                    });
             });
     };
     duplicateButton.onClick = [this]
     {
-        if (! processor.duplicateCurrentPreset().empty()) refreshAfterLibraryChange();
-        else showError (processor.getLastError());
+        if (! syncPresetFromEditor()) return;
+        const auto source = processor.getCurrentPresetPath();
+        const auto saved = preset;
+        auto loaded = std::make_shared<m35::Preset>();
+        runLibraryOperation (
+            [source, saved, loaded] (m35::PresetLibrary& library)
+            {
+                auto path = source;
+                if (path.empty()) path = library.savePreset (saved);
+                if (path.empty()) throw std::runtime_error ("Could not save the preset before duplicating it");
+                const auto duplicated = library.duplicatePreset (path);
+                *loaded = library.loadPreset (duplicated);
+            },
+            [loaded] (M35VocalEngineEditor& editor, const std::string&)
+            {
+                editor.processor.loadPresetData (*loaded);
+                editor.refreshAfterLibraryChange();
+            });
     };
     auto confirmDelete = [this]
     {
@@ -385,13 +458,17 @@ M35VocalEngineEditor::M35VocalEngineEditor (M35VocalEngineProcessor& processorTo
             {
                 auto* self = safeThis.getComponent();
                 if (self == nullptr || answer != 1) return;
-                if (path == self->processor.getCurrentPresetPath()) self->processor.deleteCurrentPreset();
-                else
-                {
-                    self->processor.getLibrary().deletePreset (path);
-                    self->processor.rescanLibrary();
-                }
-                self->refreshAfterLibraryChange();
+                self->runLibraryOperation (
+                    [path] (m35::PresetLibrary& library)
+                    {
+                        if (! library.deletePreset (path))
+                            throw std::runtime_error ("Could not delete the selected preset");
+                    },
+                    [path] (M35VocalEngineEditor& editor, const std::string&)
+                    {
+                        if (path == editor.processor.getCurrentPresetPath()) editor.processor.newPreset();
+                        editor.refreshAfterLibraryChange();
+                    });
             }));
     };
     deleteButton.onClick = confirmDelete;
@@ -408,27 +485,32 @@ M35VocalEngineEditor::M35VocalEngineEditor (M35VocalEngineProcessor& processorTo
             {
                 auto* self = safeThis.getComponent();
                 if (self == nullptr || chooser.getResult() == juce::File()) return;
-                try
-                {
-                    if (! self->syncPresetFromEditor()) return;
-                    const auto source = fromJuceFile (chooser.getResult());
-                    const auto root = std::filesystem::path (self->importRoot().toStdString());
-                    const auto directory = root / "Samples" / "Custom";
-                    std::filesystem::create_directories (directory);
-                    const auto destination = uniqueAudioDestination (directory, source.filename());
-                    std::filesystem::copy_file (source, destination, std::filesystem::copy_options::none);
-                    m35::SampleSpec sample;
-                    sample.file = "Samples/Custom/" + destination.filename().string();
-                    sample.root_note = 60;
-                    sample.volume = 1.0f;
-                    sample.end = 1.0f;
-                    self->preset.samples.push_back (sample);
-                    self->processor.loadPresetData (self->preset);
-                    self->processor.setSelectedSample (static_cast<int> (self->preset.samples.size() - 1));
-                    self->refreshPreset (self->processor.getCurrentPreset());
-                    self->refreshBrowser();
-                }
-                catch (const std::exception& error) { self->showError (error.what()); }
+                if (! self->syncPresetFromEditor()) return;
+                const auto source = fromJuceFile (chooser.getResult());
+                const auto root = std::filesystem::path (self->importRoot().toStdString());
+                auto destination = std::make_shared<std::filesystem::path>();
+                auto updated = self->preset;
+                updated.library_root = root;
+                self->runLibraryOperation (
+                    [source, root, destination] (m35::PresetLibrary&)
+                    {
+                        const auto directory = root / "Samples" / "Custom";
+                        std::filesystem::create_directories (directory);
+                        *destination = uniqueAudioDestination (directory, source.filename());
+                        std::filesystem::copy_file (source, *destination, std::filesystem::copy_options::none);
+                    },
+                    [updated, destination] (M35VocalEngineEditor& editor, const std::string&) mutable
+                    {
+                        m35::SampleSpec sample;
+                        sample.file = "Samples/Custom/" + destination->filename().string();
+                        sample.root_note = 60;
+                        sample.volume = 1.0f;
+                        sample.end = 1.0f;
+                        updated.samples.push_back (sample);
+                        editor.processor.loadPresetData (updated);
+                        editor.processor.setSelectedSample (static_cast<int> (updated.samples.size() - 1));
+                        editor.refreshAfterLibraryChange();
+                    });
             });
     };
     removeSampleButton.onClick = [this]
@@ -436,11 +518,14 @@ M35VocalEngineEditor::M35VocalEngineEditor (M35VocalEngineProcessor& processorTo
         if (! syncPresetFromEditor()) return;
         const auto selected = processor.getSelectedSample();
         if (selected < 0 || selected >= static_cast<int> (preset.samples.size())) return;
-        preset.samples.erase (preset.samples.begin() + selected);
-        processor.loadPresetData (preset);
-        processor.setSelectedSample (juce::jlimit (0, juce::jmax (0, static_cast<int> (preset.samples.size()) - 1), selected));
-        refreshPreset (processor.getCurrentPreset());
-        refreshBrowser();
+        auto updated = preset;
+        updated.samples.erase (updated.samples.begin() + selected);
+        runOnMessageThread ([updated, selected] (M35VocalEngineEditor& editor)
+        {
+            editor.processor.loadPresetData (updated);
+            editor.processor.setSelectedSample (juce::jlimit (0, juce::jmax (0, static_cast<int> (updated.samples.size() - 1)), selected));
+            editor.refreshAfterLibraryChange();
+        });
     };
 
     juce::Component::SafePointer<M35VocalEngineEditor> safeThis (this);
@@ -625,8 +710,53 @@ void M35VocalEngineEditor::selectRow (int row)
     if (updating || row < 0 || row >= static_cast<int> (visibleEntries.size())) return;
     selectedRow = row;
     presetList.selectRow (row);
-    processor.loadPresetFile (visibleEntries[static_cast<std::size_t> (row)].path);
-    refreshBrowser();
+    const auto path = visibleEntries[static_cast<std::size_t> (row)].path;
+    auto loaded = std::make_shared<m35::Preset>();
+    runLibraryOperation (
+        [path, loaded] (m35::PresetLibrary& library) { *loaded = library.loadPreset (path); },
+        [loaded] (M35VocalEngineEditor& editor, const std::string&)
+        {
+            editor.processor.loadPresetData (*loaded);
+            editor.refreshAfterLibraryChange();
+        });
+}
+
+void M35VocalEngineEditor::runLibraryOperation (LibraryOperation operation,
+                                                 LibraryOperationCompletion completion)
+{
+    auto* library = &processor.getLibrary();
+    juce::Component::SafePointer<M35VocalEngineEditor> safeThis (this);
+    library->runAsync (
+        [library, operation = std::move (operation)]() mutable
+        {
+            operation (*library);
+        },
+        [safeThis, completion = std::move (completion)] (const std::string& error) mutable
+        {
+            // The worker must not touch components, APVTS, or host listeners.
+            // Posting also makes the completion run after the originating
+            // button callback has returned to FL Studio.
+            juce::MessageManager::callAsync (
+                [safeThis, completion = std::move (completion), error]() mutable
+                {
+                    if (auto* self = safeThis.getComponent(); self != nullptr)
+                    {
+                        if (! error.empty()) self->showError (juce::String::fromUTF8 (error.c_str()));
+                        else if (completion) completion (*self, error);
+                        else self->refreshBrowser();
+                    }
+                });
+        });
+}
+
+void M35VocalEngineEditor::runOnMessageThread (UiOperation operation)
+{
+    juce::Component::SafePointer<M35VocalEngineEditor> safeThis (this);
+    juce::MessageManager::callAsync (
+        [safeThis, operation = std::move (operation)]() mutable
+        {
+            if (auto* self = safeThis.getComponent(); self != nullptr) operation (*self);
+        });
 }
 
 void M35VocalEngineEditor::refreshAfterLibraryChange()
@@ -642,8 +772,9 @@ juce::String M35VocalEngineEditor::importRoot() const
     if (! roots.empty()) return juce::String::fromUTF8 (roots.front().string().c_str());
     const auto current = processor.getCurrentPreset();
     if (! current.library_root.empty()) return juce::String::fromUTF8 (current.library_root.string().c_str());
+    // Do not create directories on the message thread. Import operations
+    // create the selected root on the library worker instead.
     auto folder = juce::File::getSpecialLocation (juce::File::userDocumentsDirectory).getChildFile ("M35 Vocal Engine");
-    folder.createDirectory();
     return folder.getFullPathName();
 }
 

@@ -71,7 +71,6 @@ private:
     {
         std::uint64_t generation = 0;
         m35::Preset preset;
-        std::vector<std::filesystem::path> samplePaths;
     };
 
     m35::PresetLibrary library { std::filesystem::path {}, true };

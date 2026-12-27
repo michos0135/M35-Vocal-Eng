@@ -4,6 +4,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <string>
@@ -106,6 +107,15 @@ private:
     void layoutControl (const std::string& id, juce::Rectangle<int> bounds);
     double controlValue (const std::string& id) const;
 
+    using LibraryOperation = std::function<void (m35::PresetLibrary&)>;
+    using LibraryOperationCompletion = std::function<void (M35VocalEngineEditor&, const std::string&)>;
+    using UiOperation = std::function<void (M35VocalEngineEditor&)>;
+
+    void runLibraryOperation (LibraryOperation operation,
+                              LibraryOperationCompletion completion = {});
+    // Always returns from the current button callback before running the UI
+    // operation. This is important for preset loads that notify the host.
+    void runOnMessageThread (UiOperation operation);
     void refreshBrowser();
     void refreshPreset (const m35::Preset&);
     bool syncPresetFromEditor();

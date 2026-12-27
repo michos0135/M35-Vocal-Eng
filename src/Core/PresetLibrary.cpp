@@ -164,27 +164,130 @@ void PresetLibrary::setRescanCallback (std::function<void()> callback)
     rescanCallback_ = std::move (callback);
 }
 
+void PresetLibrary::runAsync (std::function<void()> task,
+                              std::function<void (const std::string&)> callback)
+{
+    if (! task) return;
+
+    if (! asyncRescan_.load())
+    {
+        bool stopping = false;
+        {
+            std::lock_guard lock (rescanMutex_);
+            stopping = rescanStopping_;
+        }
+        if (stopping)
+        {
+            if (callback) callback ("Library is shutting down");
+            return;
+        }
+        executeAsyncTask ({ std::move (task), std::move (callback) });
+        return;
+    }
+
+    bool accepted = false;
+    {
+        std::lock_guard lock (rescanMutex_);
+        if (! rescanStopping_)
+        {
+            asyncTasks_.push_back ({ std::move (task), std::move (callback) });
+            accepted = true;
+        }
+    }
+    if (! accepted)
+    {
+        if (callback) callback ("Library is shutting down");
+        return;
+    }
+    rescanCondition_.notify_one();
+}
+
+void PresetLibrary::executeAsyncTask (AsyncTaskItem item)
+{
+    std::string error;
+    try
+    {
+        item.task();
+    }
+    catch (const std::exception& exception)
+    {
+        error = exception.what();
+    }
+    catch (...)
+    {
+        error = "Unknown library operation error";
+    }
+
+    if (! error.empty())
+    {
+        std::lock_guard lock (mutex_);
+        lastError_ = error;
+    }
+    if (item.callback)
+    {
+        try { item.callback (error); }
+        catch (...) { /* A UI callback must not terminate the worker. */ }
+    }
+}
+
 void PresetLibrary::shutdown()
 {
+    std::deque<AsyncTaskItem> cancelled;
     {
         std::lock_guard lock (rescanMutex_);
         rescanStopping_ = true;
         rescanCallback_ = nullptr;
+        cancelled.swap (asyncTasks_);
     }
     rescanCondition_.notify_all();
+    // shutdown() is owned by the processor/message thread, never by a task
+    // running on rescanThread_ itself.
     if (rescanThread_.joinable()) rescanThread_.join();
+
+    // Do not leave clients waiting for a queued operation during teardown.
+    // These callbacks run outside the worker lock and may safely post a UI
+    // cancellation message; the editor uses SafePointer for this reason.
+    for (auto& item : cancelled)
+    {
+        if (item.callback)
+        {
+            try { item.callback ("Library is shutting down"); }
+            catch (...) { /* Ignore callbacks during destruction. */ }
+        }
+    }
 }
 
 void PresetLibrary::rescanLoop()
 {
     while (true)
     {
+        AsyncTaskItem item;
+        auto scan = false;
         {
             std::unique_lock lock (rescanMutex_);
-            rescanCondition_.wait (lock, [this] { return rescanStopping_ || rescanRequested_; });
+            rescanCondition_.wait (lock, [this]
+            {
+                return rescanStopping_ || rescanRequested_ || ! asyncTasks_.empty();
+            });
             if (rescanStopping_) return;
-            rescanRequested_ = false;
+            if (! asyncTasks_.empty())
+            {
+                item = std::move (asyncTasks_.front());
+                asyncTasks_.pop_front();
+            }
+            else
+            {
+                rescanRequested_ = false;
+                scan = true;
+            }
         }
+
+        if (item.task)
+        {
+            executeAsyncTask (std::move (item));
+            continue;
+        }
+        if (! scan) continue;
 
         try
         {

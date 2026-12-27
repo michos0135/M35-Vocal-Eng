@@ -213,6 +213,70 @@ void testAsyncLibrary (const fs::path& temporary)
     library.shutdown();
 }
 
+void testAsyncLibraryOperations (const fs::path& temporary)
+{
+    const auto root = temporary / "AsyncOperations";
+    fs::create_directories (root);
+
+    std::mutex callbackMutex;
+    std::condition_variable callbackCondition;
+    int callbackCount = 0;
+    std::string callbackError;
+    m35::PresetLibrary library (temporary / "async-operations-settings.json", true);
+    auto callback = [&callbackMutex, &callbackCondition, &callbackCount, &callbackError]
+                    (const std::string& error)
+    {
+        std::lock_guard lock (callbackMutex);
+        if (! error.empty()) callbackError = error;
+        ++callbackCount;
+        callbackCondition.notify_all();
+    };
+
+    for (int index = 0; index < 4; ++index)
+    {
+        library.runAsync ([&library, root, index]
+        {
+            library.createCategory (root, "Task" + std::to_string (index));
+        }, callback);
+    }
+    {
+        std::unique_lock lock (callbackMutex);
+        require (callbackCondition.wait_for (lock, std::chrono::seconds (5), [&callbackCount]
+        {
+            return callbackCount == 4;
+        }), "Asynchronous library tasks complete");
+    }
+    for (int index = 0; index < 4; ++index)
+        require (fs::is_directory (root / "Presets" / ("Task" + std::to_string (index))),
+                 "Asynchronous library task performed filesystem work");
+
+    library.runAsync ([]() -> void { throw std::runtime_error ("queued failure"); }, callback);
+    {
+        std::unique_lock lock (callbackMutex);
+        require (callbackCondition.wait_for (lock, std::chrono::seconds (5), [&callbackCount, &callbackError]
+        {
+            return callbackCount == 5 && callbackError == "queued failure";
+        }), "Asynchronous library task reports exceptions to its callback");
+    }
+
+    library.shutdown();
+    auto rejected = false;
+    library.runAsync ([] {}, [&rejected] (const std::string& error)
+    {
+        rejected = error.find ("shutting down") != std::string::npos;
+    });
+    require (rejected, "Tasks submitted after shutdown are rejected");
+
+    m35::PresetLibrary synchronousLibrary (temporary / "synchronous-shutdown-settings.json");
+    synchronousLibrary.shutdown();
+    auto synchronousRejected = false;
+    synchronousLibrary.runAsync ([] {}, [&synchronousRejected] (const std::string& error)
+    {
+        synchronousRejected = error.find ("shutting down") != std::string::npos;
+    });
+    require (synchronousRejected, "Synchronous libraries also reject tasks after shutdown");
+}
+
 void testDemoAssets (const fs::path& temporary)
 {
 #ifdef M35_SOURCE_DIR
@@ -407,6 +471,7 @@ int main()
         testJsonAndPreset (temporary);
         testLibrary (temporary);
         testAsyncLibrary (temporary);
+        testAsyncLibraryOperations (temporary);
         testDemoAssets (temporary);
         testAudio();
         fs::current_path (previousDirectory);

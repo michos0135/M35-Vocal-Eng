@@ -231,6 +231,9 @@ juce::AudioProcessorEditor* M35VocalEngineProcessor::createEditor()
 
 void M35VocalEngineProcessor::setParameter (const char* id, double value)
 {
+    // Editor-initiated preset changes are applied by message-thread
+    // continuations. Calling setValueNotifyingHost directly from a button
+    // callback can re-enter the host while FL Studio is still dispatching it.
     if (auto* parameter = apvts.getParameter (id))
         parameter->setValueNotifyingHost (parameter->convertTo0to1 (static_cast<float> (value)));
 }
@@ -431,15 +434,8 @@ void M35VocalEngineProcessor::requestRuntime (const m35::Preset& preset)
     LoadRequest request;
     request.generation = loadGeneration.fetch_add (1) + 1;
     request.preset = preset;
-    try
-    {
-        for (const auto& sample : preset.samples)
-            request.samplePaths.push_back (library.resolveSample (preset, sample.file));
-    }
-    catch (const std::exception& error)
-    {
-        setError (juce::String (error.what()));
-    }
+    // Path resolution can query the filesystem. Keep it off the message
+    // thread; loaderLoop resolves and decodes everything on its worker.
     {
         std::lock_guard lock (loaderMutex);
         loadQueue.push_back (std::move (request));
@@ -464,14 +460,48 @@ void M35VocalEngineProcessor::loaderLoop()
         auto runtime = std::make_shared<m35::Runtime>();
         runtime->preset = request.preset;
         std::string errors;
-        for (std::size_t i = 0; i < request.samplePaths.size(); ++i)
+        auto appendError = [&errors] (const std::string& message)
         {
-            try { runtime->samples.push_back (readAudioFile (request.samplePaths[i])); }
+            if (! errors.empty()) errors += "\n";
+            errors += message;
+        };
+
+        std::vector<std::filesystem::path> samplePaths;
+        std::vector<bool> pathResolved;
+        for (const auto& sample : request.preset.samples)
+        {
+            try
+            {
+                samplePaths.push_back (library.resolveSample (request.preset, sample.file));
+                pathResolved.push_back (true);
+            }
+            catch (const std::exception& error)
+            {
+                samplePaths.emplace_back();
+                pathResolved.push_back (false);
+                appendError (sample.file + ": " + error.what());
+            }
+            catch (...)
+            {
+                samplePaths.emplace_back();
+                pathResolved.push_back (false);
+                appendError (sample.file + ": unknown sample path error");
+            }
+        }
+
+        for (std::size_t i = 0; i < samplePaths.size(); ++i)
+        {
+            if (! pathResolved[i] || samplePaths[i].empty())
+            {
+                runtime->samples.push_back (nullptr);
+                if (pathResolved[i]) appendError (request.preset.samples[i].file + ": empty sample path");
+                continue;
+            }
+            try { runtime->samples.push_back (readAudioFile (samplePaths[i])); }
             catch (const std::exception& error)
             {
                 runtime->samples.push_back (nullptr);
-                if (! errors.empty()) errors += "\n";
-                errors += request.samplePaths[i].string() + ": " + error.what();
+                appendError (samplePaths[i].string() + ": " + error.what());
             }
         }
         if (request.generation != loadGeneration.load()) continue;

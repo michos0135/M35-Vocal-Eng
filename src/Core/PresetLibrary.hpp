@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <condition_variable>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <map>
@@ -34,6 +35,13 @@ public:
     // behavior by default.
     void enableAsyncRescan();
     void setRescanCallback (std::function<void()> callback);
+
+    // Runs filesystem/library work serially on the asynchronous worker. The
+    // callback is invoked by that worker, never while the worker lock is held;
+    // GUI clients should marshal it to their message thread with callAsync().
+    // Synchronous core libraries execute the task and callback inline.
+    void runAsync (std::function<void()> task,
+                   std::function<void (const std::string&)> callback = {});
     void shutdown();
 
     static std::filesystem::path defaultSettingsFile();
@@ -85,7 +93,15 @@ private:
     bool rescanStopping_ = false;
     std::function<void()> rescanCallback_;
 
+    struct AsyncTaskItem
+    {
+        std::function<void()> task;
+        std::function<void (const std::string&)> callback;
+    };
+    std::deque<AsyncTaskItem> asyncTasks_;
+
     void rescanLoop();
+    void executeAsyncTask (AsyncTaskItem item);
     void loadSettings();
     void persistSettingsLocked() const;
     std::filesystem::path rootForPath (const std::filesystem::path& path) const;

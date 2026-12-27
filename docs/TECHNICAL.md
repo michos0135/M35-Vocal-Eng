@@ -13,9 +13,13 @@ CMake genera un target VST3 con JUCE 8.0.9. Las pruebas del núcleo se pueden co
 
 `PresetLibrary` escanea recursivamente las carpetas `Presets` de cada raíz registrada. Cada entrada guarda su ruta, raíz de biblioteca y estado de favorito. Las raíces y favoritos se guardan en un archivo JSON de configuración del usuario.
 
-Al cargar un preset, el hilo de la interfaz resuelve las rutas de los samples y encola una solicitud. Un worker usa `AudioFormatManager` para decodificar WAV, AIFF y los formatos básicos disponibles. El worker crea un `Runtime` inmutable y lo publica con `std::atomic<std::shared_ptr<const Runtime>>`. Un contador de generación evita que una carga lenta pueda sobrescribir un preset más nuevo.
+Al cargar un preset, el worker de biblioteca lee el archivo NKA. Después, el cargador de samples resuelve las rutas y usa `AudioFormatManager` para decodificar WAV, AIFF y los formatos básicos disponibles, sin hacer esas consultas en el hilo de la interfaz. El worker crea un `Runtime` inmutable y lo publica con `std::atomic<std::shared_ptr<const Runtime>>`. Un contador de generación evita que una carga lenta pueda sobrescribir un preset más nuevo.
 
 El hilo de audio no abre archivos ni reserva memoria para decodificar. Las voces tienen capacidad fija de 64. Las solicitudes obsoletas se descartan y los errores se muestran en la interfaz.
+
+## Operaciones de biblioteca y hilo de mensajes
+
+`PresetLibrary::runAsync` serializa el trabajo de archivos en el worker que ya utiliza para los rescans. Importación, guardado, guardado como, duplicado, borrado, favoritos y copia de samples no ejecutan esa E/S en el callback del botón. El worker no invoca callbacks mientras mantiene los locks; el editor publica los resultados con `MessageManager::callAsync` y usa `SafePointer` para evitar accesos a componentes destruidos. La aplicación del preset y las notificaciones de parámetros al host se hacen en ese hilo de mensajes, no dentro del callback original de FL Studio.
 
 ## Motores
 
