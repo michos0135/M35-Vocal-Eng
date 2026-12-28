@@ -74,6 +74,8 @@ jobs:
             throw "pluginval.exe was not found in the downloaded package"
           }
           New-Item -ItemType Directory -Force "pluginval-results" | Out-Null
+          # Exercise the same 703-preset library shipped with the plugin.
+          $env:M35_LIBRARY_ROOT = (Get-Location).Path
           $binary = "build-windows/M35VocalEngine_artefacts/Release/VST3/M35 Vocal Engine.vst3"
           $arguments = '--strictness-level 5 --timeout-ms 30000 --output-dir "pluginval-results" --validate "' + $binary + '"'
           $stdout = Join-Path "pluginval-results" "pluginval.stdout.log"
