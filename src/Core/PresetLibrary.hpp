@@ -117,7 +117,8 @@ private:
     void rescanAndStore (const std::vector<std::filesystem::path>& roots);
     void importSamples (Preset& preset, const std::filesystem::path& sourcePreset,
                         const std::filesystem::path& root);
-    void applyKontaktSamples (Preset& preset, const std::filesystem::path& root) const;
+    void applyKontaktSamples (Preset& preset, const std::filesystem::path& root,
+                              const std::vector<std::filesystem::path>* cachedFiles = nullptr) const;
 };
 
 std::string lowerCase (std::string value);
