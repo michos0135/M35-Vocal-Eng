@@ -60,6 +60,14 @@ private:
     juce::Label effectsTitle { "EFFECTS / MIX" };
     juce::Label infoLabel;
     juce::Label statusLabel;
+    juce::Label loadingLabel { "INITIALIZING LIBRARY" };
+    juce::Label logTitle { "ACTIVITY / ERROR LOG" };
+    double loadingProgress = -1.0;
+    juce::ProgressBar loadingBar { loadingProgress };
+    juce::TextEditor logPanel;
+    juce::String lastLoggedError;
+    juce::uint32 loadingStartedAt = 0;
+    bool loadingTimeoutLogged = false;
 
     juce::TextEditor searchEditor;
     juce::TextEditor nameEditor;
@@ -131,6 +139,7 @@ private:
     void refreshAfterLibraryChange();
     juce::String importRoot() const;
     void showError (const juce::String& message);
+    void appendLog (const juce::String& message);
 
     int getNumRows() override { return static_cast<int> (visibleEntries.size()); }
     void paintListBoxItem (int row, juce::Graphics&, int width, int height, bool rowIsSelected) override;
