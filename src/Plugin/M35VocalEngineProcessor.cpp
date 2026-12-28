@@ -177,18 +177,24 @@ M35VocalEngineProcessor::~M35VocalEngineProcessor()
     }
     stopTimer();
     cancelPendingUpdate();
-    library.setRescanCallback (nullptr);
-    // Joining the library worker also waits for an in-flight initial preset
-    // read. It will not post another update because initialLoadDestroying is set.
-    library.shutdown();
-    cancelPendingUpdate();
-    stopTimer();
+
+    // Invalidate the active decode and discard queued preset loads before
+    // asking worker threads to stop. Never drain a backlog while the host is
+    // unloading the plug-in.
     {
         std::lock_guard lock (loaderMutex);
+        loadGeneration.fetch_add (1);
+        loadQueue.clear();
         loaderStopping = true;
     }
     loaderCondition.notify_all();
+
+    library.setRescanCallback (nullptr);
+    library.shutdown();
     if (loaderThread.joinable()) loaderThread.join();
+
+    cancelPendingUpdate();
+    stopTimer();
     engine.allNotesOff();
 }
 
@@ -578,6 +584,7 @@ void M35VocalEngineProcessor::requestRuntime (const m35::Preset& preset)
     // thread; loaderLoop resolves and decodes everything on its worker.
     {
         std::lock_guard lock (loaderMutex);
+        if (loaderStopping) return;
         loadQueue.push_back (std::move (request));
     }
     loaderCondition.notify_one();
@@ -610,6 +617,7 @@ void M35VocalEngineProcessor::loaderLoop()
         std::vector<bool> pathResolved;
         for (const auto& sample : request.preset.samples)
         {
+            if (request.generation != loadGeneration.load()) break;
             try
             {
                 samplePaths.push_back (library.resolveSample (request.preset, sample.file));
@@ -631,6 +639,7 @@ void M35VocalEngineProcessor::loaderLoop()
 
         for (std::size_t i = 0; i < samplePaths.size(); ++i)
         {
+            if (request.generation != loadGeneration.load()) break;
             if (! pathResolved[i] || samplePaths[i].empty())
             {
                 runtime->samples.push_back (nullptr);
