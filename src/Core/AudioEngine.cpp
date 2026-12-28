@@ -1006,23 +1006,33 @@ AudioEngine::~AudioEngine() = default;
 void AudioEngine::prepare (double sampleRate, int maxBlockSize) { impl_->prepare (sampleRate, maxBlockSize); }
 void AudioEngine::setRuntime (std::shared_ptr<const Runtime> runtime)
 {
-    std::lock_guard lock (runtimeOwnerMutex_);
-    if (currentRuntimeOwner_)
-        retiredRuntimeOwners_.push_back (std::move (currentRuntimeOwner_));
-    currentRuntimeOwner_ = std::move (runtime);
-    impl_->publishRuntime (currentRuntimeOwner_.get());
+    // Keep large buffer destruction outside the ownership mutex. The editor
+    // briefly takes this mutex to read waveform peaks, so freeing a preset
+    // while holding it could otherwise stall the message thread.
+    std::vector<std::shared_ptr<const Runtime>> released;
+    {
+        std::lock_guard lock (runtimeOwnerMutex_);
+        if (currentRuntimeOwner_)
+            retiredRuntimeOwners_.push_back (std::move (currentRuntimeOwner_));
+        currentRuntimeOwner_ = std::move (runtime);
+        impl_->publishRuntime (currentRuntimeOwner_.get());
 
-    // Only the loader/control thread reclaims retired sample buffers, and only
-    // after the audio thread has acknowledged a different runtime.
-    const auto* hazard = impl_->audioRuntimeHazard.load (std::memory_order_seq_cst);
-    const auto* published = impl_->publishedRuntime.load (std::memory_order_seq_cst);
-    retiredRuntimeOwners_.erase (
-        std::remove_if (retiredRuntimeOwners_.begin(), retiredRuntimeOwners_.end(),
-                        [hazard, published] (const std::shared_ptr<const Runtime>& retired)
-                        {
-                            return retired.get() != hazard && retired.get() != published;
-                        }),
-        retiredRuntimeOwners_.end());
+        // Only reclaim after the audio thread has acknowledged a different
+        // Runtime. This setter runs on the loader/control thread.
+        const auto* hazard = impl_->audioRuntimeHazard.load (std::memory_order_seq_cst);
+        const auto* published = impl_->publishedRuntime.load (std::memory_order_seq_cst);
+        auto it = retiredRuntimeOwners_.begin();
+        while (it != retiredRuntimeOwners_.end())
+        {
+            if (it->get() != hazard && it->get() != published)
+            {
+                released.push_back (std::move (*it));
+                it = retiredRuntimeOwners_.erase (it);
+            }
+            else ++it;
+        }
+    }
+    // The released list is destroyed here, after the mutex is unlocked.
 }
 void AudioEngine::setParameters (const EngineParameters& parameters) { impl_->setParameters (parameters); }
 void AudioEngine::setSelectedSample (int index) { impl_->selectedSample = index; }
@@ -1042,12 +1052,11 @@ void AudioEngine::process (float* const* outputs, int numOutputs, int numSamples
 int AudioEngine::activeVoices() const { return impl_->activeVoiceCount.load(); }
 std::vector<float> AudioEngine::getPeaks (int numberOfPeaks) const
 {
-    std::shared_ptr<const Runtime> snapshot;
-    {
-        std::lock_guard lock (runtimeOwnerMutex_);
-        snapshot = currentRuntimeOwner_;
-    }
-    return impl_->getPeaks (snapshot.get(), numberOfPeaks);
+    // Peak extraction only copies the small cached waveform. Holding the owner
+    // lock avoids making this UI-thread snapshot the last shared owner of a
+    // retired runtime (which could otherwise free the whole sample on return).
+    std::lock_guard lock (runtimeOwnerMutex_);
+    return impl_->getPeaks (currentRuntimeOwner_.get(), numberOfPeaks);
 }
 
 } // namespace m35
