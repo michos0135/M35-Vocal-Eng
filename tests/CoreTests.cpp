@@ -233,10 +233,16 @@ void testKontaktNka (const fs::path& temporary)
     require (entries.size() == 3, "Kontakt scan control is excluded from the preset list");
     for (const auto& entry : entries)
     {
-        require (entry.preset.from_kontakt_nka && entry.preset.samples.size() == 1,
+        // Indexing must stay lightweight: Kontakt fallback discovery is deferred
+        // until the selected preset is loaded, not performed for every entry.
+        require (entry.preset.from_kontakt_nka && entry.preset.samples.empty(),
+                 "Kontakt scan defers fallback sample discovery");
+
+        const auto loaded = library.loadPreset (entry.path);
+        require (loaded.from_kontakt_nka && loaded.samples.size() == 1,
                  "Kontakt import receives a local fallback sample");
-        require (fs::is_regular_file (library.resolveSample (entry.preset,
-                                                            entry.preset.samples.front().file)),
+        require (fs::is_regular_file (library.resolveSample (loaded,
+                                                            loaded.samples.front().file)),
                  "Kontakt fallback sample resolves");
     }
 }
