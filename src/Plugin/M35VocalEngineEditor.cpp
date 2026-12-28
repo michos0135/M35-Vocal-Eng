@@ -223,6 +223,31 @@ M35VocalEngineEditor::M35VocalEngineEditor (M35VocalEngineProcessor& processorTo
     statusLabel.setJustificationType (juce::Justification::right);
     canvas.addAndMakeVisible (statusLabel);
 
+    loadingStartedAt = juce::Time::getMillisecondCounter();
+    loadingLabel.setFont (juce::FontOptions (10.0f, juce::Font::bold));
+    loadingLabel.setColour (juce::Label::textColourId, mutedColour);
+    canvas.addAndMakeVisible (loadingLabel);
+    loadingBar.setPercentageDisplay (false);
+    loadingBar.setColour (juce::ProgressBar::backgroundColourId, panelLightColour);
+    loadingBar.setColour (juce::ProgressBar::foregroundColourId, blueColour);
+    loadingBar.setColour (juce::ProgressBar::textColourId, textColour);
+    canvas.addAndMakeVisible (loadingBar);
+
+    logTitle.setFont (juce::FontOptions (11.0f, juce::Font::bold));
+    logTitle.setColour (juce::Label::textColourId, blueColour);
+    canvas.addAndMakeVisible (logTitle);
+    logPanel.setMultiLine (true);
+    logPanel.setReadOnly (true);
+    logPanel.setScrollbarsShown (true);
+    logPanel.setCaretVisible (false);
+    logPanel.setPopupMenuEnabled (false);
+    logPanel.setFont (juce::FontOptions (11.0f));
+    logPanel.setColour (juce::TextEditor::backgroundColourId, backgroundColour);
+    logPanel.setColour (juce::TextEditor::textColourId, mutedColour);
+    logPanel.setColour (juce::TextEditor::outlineColourId, panelLightColour);
+    canvas.addAndMakeVisible (logPanel);
+    appendLog ("M35 Vocal Engine ready. Waiting for library initialization...");
+
     searchEditor.setTooltip ("Search presets by name or description");
     searchEditor.setTextToShowWhenEmpty ("Search presets...", mutedColour);
     canvas.addAndMakeVisible (searchEditor);
@@ -873,7 +898,24 @@ juce::String M35VocalEngineEditor::importRoot() const
 void M35VocalEngineEditor::showError (const juce::String& message)
 {
     statusLabel.setText (message, juce::dontSendNotification);
+    appendLog ("ERROR: " + message);
     DBG (message);
+}
+
+void M35VocalEngineEditor::appendLog (const juce::String& message)
+{
+    if (message.isEmpty()) return;
+    const auto timestamp = juce::Time::getCurrentTime().formatted ("%H:%M:%S");
+    const auto line = "[" + timestamp + "] " + message + "\n";
+    auto current = logPanel.getText();
+    if (current.length() > 12000)
+    {
+        current = current.substring (current.length() - 8000);
+        logPanel.setText (current, juce::dontSendNotification);
+    }
+    logPanel.moveCaretToEnd();
+    logPanel.insertTextAtCaret (line);
+    logPanel.moveCaretToEnd();
 }
 
 void M35VocalEngineEditor::paintListBoxItem (int row, juce::Graphics& g, int width, int height, bool rowIsSelected)
@@ -925,9 +967,45 @@ void M35VocalEngineEditor::timerCallback()
     if (updating) return;
     if (processor.getLibrary().getRevision() != observedLibraryRevision) refreshBrowser();
     waveform.setPeaks (processor.getWaveformPeaks (160));
+
+    const auto loading = processor.isInitialLoadPending();
+    loadingBar.setVisible (loading);
+    loadingLabel.setVisible (loading);
+    if (loading)
+    {
+        if (processor.getLibrary().getRevision() == 0)
+        {
+            loadingProgress = -1.0;
+            loadingLabel.setText ("SCANNING PRESET LIBRARY...", juce::dontSendNotification);
+        }
+        else
+        {
+            loadingProgress = 0.72;
+            loadingLabel.setText ("LOADING INITIAL PRESET...", juce::dontSendNotification);
+        }
+
+        const auto elapsed = juce::Time::getMillisecondCounter() - loadingStartedAt;
+        if (elapsed > 45000 && ! loadingTimeoutLogged)
+        {
+            loadingTimeoutLogged = true;
+            appendLog ("WARNING: initialization has taken over 45 seconds. The operation may be stalled; FL Studio is not being force-closed.");
+            statusLabel.setText ("INITIALIZATION IS TAKING TOO LONG", juce::dontSendNotification);
+        }
+    }
+    else
+    {
+        loadingProgress = 1.0;
+        if (! loadingTimeoutLogged)
+            statusLabel.setText ("READY", juce::dontSendNotification);
+    }
+
     const auto error = processor.getLastError();
-    if (error.isNotEmpty() && statusLabel.getText() != error)
+    if (error.isNotEmpty() && error != lastLoggedError)
+    {
+        lastLoggedError = error;
+        appendLog ("ERROR: " + error);
         statusLabel.setText (error, juce::dontSendNotification);
+    }
 }
 
 void M35VocalEngineEditor::paint (juce::Graphics& g)
@@ -1089,8 +1167,16 @@ void M35VocalEngineEditor::resized()
                                                            effects.getY() + row * effectHeight,
                                                            effectWidth, effectHeight));
     }
+    effects.removeFromTop (8);
+    logTitle.setBounds (effects.removeFromTop (22));
+    logPanel.setBounds (effects.reduced (0, 2));
 
     auto footer = footerBounds.reduced (8);
+    auto loadingRow = footer.removeFromTop (22);
+    loadingLabel.setBounds (loadingRow.removeFromLeft (190));
+    loadingRow.removeFromLeft (6);
+    loadingBar.setBounds (loadingRow);
+    footer.removeFromTop (4);
     auto saveRow = footer.removeFromTop (30);
     const std::vector<juce::TextButton*> saveButtons { &newPresetButton, &savePresetButton, &saveAsButton,
                                                         &duplicateButton, &deleteButton };
