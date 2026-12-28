@@ -38,7 +38,12 @@ bool pathStartsWith (const fs::path& path, const fs::path& prefix)
 
 std::string pathKey (const fs::path& path)
 {
-    return lowerCase (normalPath (path).generic_string());
+    // Roots are normalized when registered. Avoid weakly_canonical() for
+    // every browser row because it triggers extra filesystem queries per file.
+    std::error_code error;
+    auto absolute = fs::absolute (path, error);
+    if (error) absolute = path;
+    return lowerCase (absolute.lexically_normal().generic_string());
 }
 
 bool hasNkaExtension (const fs::path& path)
@@ -525,29 +530,29 @@ void PresetLibrary::rescanAndStore (const std::vector<fs::path>& roots)
                 }
                 if (! hasNkaExtension (path)) continue;
                 if (path.filename() == "--- SCAN ---.nka") continue;
-                const auto key = pathKey (path);
+                // Index only filesystem metadata. Parsing every NKA here used
+                // to deserialize hundreds of presets (including sample and slice
+                // arrays) just to draw the browser, causing UI/DAW stalls on
+                // low-memory machines. Full parsing happens in loadPreset().
+                const auto indexedPath = fs::absolute (path, error).lexically_normal();
+                const auto key = pathKey (indexedPath);
                 if (! seen.insert (key).second) continue;
-                try
+
+                auto relativeParent = path.parent_path().lexically_relative (scanRoot);
+                auto category = std::string ("Custom");
+                if (! relativeParent.empty() && relativeParent != fs::path ("."))
+                    category = relativeParent.begin()->string();
+
+                bool favorite = false;
                 {
-                    auto preset = Preset::load (path);
-                    preset.library_root = root;
-                    // Do not enumerate the potentially huge Kontakt Samples
-                    // directory while indexing every preset. loadPreset() performs
-                    // this resolution only for the preset the user actually opens.
-                    LibraryEntry entry { preset, normalPath (path), preset.favorite };
                     std::lock_guard lock (mutex_);
-                    if (const auto favorite = favorites_.find (key); favorite != favorites_.end())
-                    {
-                        entry.favorite = favorite->second;
-                        entry.preset.favorite = favorite->second;
-                    }
-                    categoryNames.insert (entry.preset.category);
-                    found.push_back (std::move (entry));
+                    if (const auto savedFavorite = favorites_.find (key); savedFavorite != favorites_.end())
+                        favorite = savedFavorite->second;
                 }
-                catch (const std::exception& errorValue)
-                {
-                    errors.push_back (path.string() + ": " + errorValue.what());
-                }
+
+                LibraryEntry entry { path.stem().string(), category, indexedPath, favorite };
+                categoryNames.insert (entry.category);
+                found.push_back (std::move (entry));
             }
         }
         catch (const std::exception& errorValue)
@@ -560,9 +565,9 @@ void PresetLibrary::rescanAndStore (const std::vector<fs::path>& roots)
 
     std::sort (found.begin(), found.end(), [] (const LibraryEntry& a, const LibraryEntry& b)
     {
-        if (lowerCase (a.preset.category) != lowerCase (b.preset.category))
-            return lowerCase (a.preset.category) < lowerCase (b.preset.category);
-        return lowerCase (a.preset.name) < lowerCase (b.preset.name);
+        if (lowerCase (a.category) != lowerCase (b.category))
+            return lowerCase (a.category) < lowerCase (b.category);
+        return lowerCase (a.name) < lowerCase (b.name);
     });
     {
         std::lock_guard lock (mutex_);
@@ -586,16 +591,16 @@ std::vector<LibraryEntry> PresetLibrary::query (const std::string& search,
 {
     const auto needle = lowerCase (search);
     const auto wantedCategory = lowerCase (category);
-    const auto source = entries();
-    if (totalEntries != nullptr) *totalEntries = source.size();
+    std::lock_guard lock (mutex_);
+    if (totalEntries != nullptr) *totalEntries = entries_.size();
     std::vector<LibraryEntry> result;
-    for (const auto& entry : source)
+    result.reserve (entries_.size());
+    for (const auto& entry : entries_)
     {
         if (favoritesOnly && ! entry.favorite) continue;
         if (! wantedCategory.empty() && wantedCategory != "all" && wantedCategory != "*"
-            && lowerCase (entry.preset.category) != wantedCategory) continue;
-        if (! needle.empty() && lowerCase (entry.preset.name).find (needle) == std::string::npos
-            && lowerCase (entry.preset.description).find (needle) == std::string::npos) continue;
+            && lowerCase (entry.category) != wantedCategory) continue;
+        if (! needle.empty() && lowerCase (entry.name).find (needle) == std::string::npos) continue;
         result.push_back (entry);
     }
     return result;
@@ -870,7 +875,6 @@ void PresetLibrary::setFavorite (const fs::path& path, bool favorite)
             if (pathKey (entry.path) == key)
             {
                 entry.favorite = favorite;
-                entry.preset.favorite = favorite;
             }
         }
         persistSettingsLocked();
