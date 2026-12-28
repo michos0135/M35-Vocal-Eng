@@ -230,7 +230,6 @@ M35VocalEngineEditor::M35VocalEngineEditor (M35VocalEngineProcessor& processorTo
     loadingBar.setPercentageDisplay (false);
     loadingBar.setColour (juce::ProgressBar::backgroundColourId, panelLightColour);
     loadingBar.setColour (juce::ProgressBar::foregroundColourId, blueColour);
-    loadingBar.setColour (juce::ProgressBar::textColourId, textColour);
     canvas.addAndMakeVisible (loadingBar);
 
     logTitle.setFont (juce::FontOptions (11.0f, juce::Font::bold));
