@@ -17,31 +17,61 @@ juce::File toJuceFile (const std::filesystem::path& path)
     return juce::File (juce::String (path.string()));
 }
 
-std::shared_ptr<m35::SampleData> readAudioFile (const std::filesystem::path& path)
+struct AudioFileLoadResult
+{
+    std::shared_ptr<m35::SampleData> sample;
+    bool truncated = false;
+};
+
+AudioFileLoadResult readAudioFile (const std::filesystem::path& path,
+                                   std::size_t& remainingPresetBytes,
+                                   const std::atomic<std::uint64_t>& currentGeneration,
+                                   std::uint64_t expectedGeneration)
 {
     juce::AudioFormatManager manager;
     manager.registerBasicFormats();
     std::unique_ptr<juce::AudioFormatReader> reader (manager.createReaderFor (toJuceFile (path)));
     if (reader == nullptr) throw std::runtime_error ("Unsupported or damaged audio file");
-    if (reader->numChannels <= 0 || reader->lengthInSamples <= 0) throw std::runtime_error ("Audio file has no frames");
-    // Keep one preset from allocating hundreds of megabytes or spending
-    // minutes decoding a long ambience file on a low-memory DAW computer.
-    // Long files are safely truncated for the instrument's one-shot/sample use.
-    constexpr juce::int64 maximumFrames = 6000000; // about 136 seconds at 44.1 kHz
+    if (reader->numChannels == 0 || reader->lengthInSamples <= 0)
+        throw std::runtime_error ("Audio file has no frames");
     if (reader->numChannels > 8)
         throw std::runtime_error ("Audio file has too many channels");
-    const auto framesToRead = std::min (reader->lengthInSamples, maximumFrames);
+
+    constexpr juce::int64 maximumFramesPerSample = 3000000;
+    constexpr juce::int64 readChunkFrames = 65536;
+    const auto channels = std::min (2u, reader->numChannels);
+    const auto bytesPerFrame = sizeof (float) * static_cast<std::size_t> (channels);
+    const auto framesAllowedByBudget = static_cast<juce::int64> (remainingPresetBytes / bytesPerFrame);
+    if (framesAllowedByBudget <= 0)
+        throw std::runtime_error ("Preset sample memory budget reached (64 MiB total)");
+
+    const auto framesToRead = std::min ({ reader->lengthInSamples, maximumFramesPerSample,
+                                          framesAllowedByBudget });
+    const auto wasTruncated = framesToRead < reader->lengthInSamples;
 
     auto result = std::make_shared<m35::SampleData>();
     result->sampleRate = reader->sampleRate;
-    result->channels = std::min (2u, reader->numChannels);
+    result->channels = static_cast<int> (channels);
     result->left.resize (static_cast<std::size_t> (framesToRead));
-    if (result->channels == 2) result->right.resize (result->left.size());
-    float* destinations[2] = { result->left.data(), result->right.empty() ? nullptr : result->right.data() };
-    if (! reader->read (destinations, result->channels, 0, framesToRead))
-        throw std::runtime_error ("Audio decoding failed");
+    if (channels == 2) result->right.resize (result->left.size());
+
+    // Decode in cancellable chunks; a newer selection invalidates old work.
+    for (juce::int64 start = 0; start < framesToRead; start += readChunkFrames)
+    {
+        if (currentGeneration.load() != expectedGeneration) return {};
+        const auto chunkFrames = static_cast<int> (std::min (readChunkFrames, framesToRead - start));
+        float* destinations[2] = {
+            result->left.data() + static_cast<std::size_t> (start),
+            result->right.empty() ? nullptr : result->right.data() + static_cast<std::size_t> (start)
+        };
+        if (! reader->read (destinations, static_cast<int> (channels), start, chunkFrames))
+            throw std::runtime_error ("Audio decoding failed");
+    }
+
+    if (currentGeneration.load() != expectedGeneration) return {};
+    remainingPresetBytes -= static_cast<std::size_t> (framesToRead) * bytesPerFrame;
     result->peaks = m35::computeWaveformPeaks (*result, 1024);
-    return result;
+    return { std::move (result), wasTruncated };
 }
 
 } // namespace
@@ -588,6 +618,8 @@ void M35VocalEngineProcessor::requestRuntime (const m35::Preset& preset)
     {
         std::lock_guard lock (loaderMutex);
         if (loaderStopping) return;
+        // A new selection supersedes queued presets that have not started.
+        loadQueue.clear();
         loadQueue.push_back (std::move (request));
     }
     loaderCondition.notify_one();
@@ -640,6 +672,10 @@ void M35VocalEngineProcessor::loaderLoop()
             }
         }
 
+        // Bound decoded memory for a whole preset, not each layer independently.
+        constexpr std::size_t maximumPresetAudioBytes = 64u * 1024u * 1024u;
+        auto remainingPresetBytes = maximumPresetAudioBytes;
+
         for (std::size_t i = 0; i < samplePaths.size(); ++i)
         {
             if (request.generation != loadGeneration.load()) break;
@@ -649,7 +685,16 @@ void M35VocalEngineProcessor::loaderLoop()
                 if (pathResolved[i]) appendError (request.preset.samples[i].file + ": empty sample path");
                 continue;
             }
-            try { runtime->samples.push_back (readAudioFile (samplePaths[i])); }
+            try
+            {
+                auto decoded = readAudioFile (samplePaths[i], remainingPresetBytes,
+                                              loadGeneration, request.generation);
+                if (decoded.sample == nullptr) break;
+                runtime->samples.push_back (std::move (decoded.sample));
+                if (decoded.truncated)
+                    appendError (samplePaths[i].string()
+                                 + ": truncated to fit the 64 MiB preset memory limit");
+            }
             catch (const std::exception& error)
             {
                 runtime->samples.push_back (nullptr);

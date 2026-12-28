@@ -2,7 +2,7 @@
 
 M35 guarda presets como documentos JSON UTF-8 con `format: M35_NKA`. La extensión `.nka` es una convención del navegador.
 
-El cargador también reconoce arrays EXHALE `%presets__buffer` de 3000 valores enteros para **importación aproximada**. Esos arrays no son JSON ni contienen waveform: el nombre, la categoría y el modo se leen de sus metadatos, y la biblioteca asigna samples locales. No se ejecuta KSP ni se reproduce el audio original de EXHALE; para ello hacen falta los samples extraídos y, idealmente, un render del preset desde Kontakt.
+El cargador también reconoce arrays EXHALE `%presets__buffer` de 3000 valores enteros para **importación aproximada**. Esos arrays no son JSON ni contienen waveform: el nombre se obtiene del archivo, el modo del campo de categoría y el resto del estado Kontakt no se reconstruye. La biblioteca intenta asociar un WAV/AIFF cuyo nombre coincida con el preset; si no existe, asigna un fallback local determinista. No se ejecuta KSP ni se reproduce el audio original de EXHALE. Para ello hacen falta los samples extraídos o renderizados desde Kontakt.
 
 ## Campos principales de M35_NKA
 

@@ -247,7 +247,7 @@ M35VocalEngineEditor::M35VocalEngineEditor (M35VocalEngineProcessor& processorTo
     canvas.addAndMakeVisible (logPanel);
     appendLog ("M35 Vocal Engine ready. Waiting for library initialization...");
 
-    searchEditor.setTooltip ("Search presets by name or description");
+    searchEditor.setTooltip ("Search preset name, category, author or description");
     searchEditor.setTextToShowWhenEmpty ("Search presets...", mutedColour);
     canvas.addAndMakeVisible (searchEditor);
     nameEditor.setTooltip ("Preset name");

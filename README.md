@@ -23,6 +23,8 @@ Instrumento virtual vocal modular para Windows 10 y Windows 11. El proyecto comb
 
 - JSON válido internamente, con extensión `.nka` y versión `M35_NKA` 1.
 - Importación aproximada de arrays EXHALE `%presets__buffer`; no ejecuta KSP ni reproduce el audio original.
+- Búsqueda en vivo por nombre, categoría, autor y descripción sin decodificar samples.
+- En arrays Kontakt, el importador busca primero un WAV/AIFF con el mismo nombre que el preset; si no existe, elige un fallback local determinista. Ese fallback no equivale al sonido original de EXHALE.
 - Carga, guardado, guardado como, duplicado y eliminación controlada.
 - Importación de archivos y carpetas completas.
 - Búsqueda por nombre o descripción, filtro por categoría y filtro de favoritos.
@@ -108,7 +110,7 @@ Consulte `docs/BUILD_WINDOWS.md` para instalación y verificación.
 
 WAV y AIFF se cargan mediante JUCE. También se registran los formatos básicos disponibles en la compilación de JUCE, como FLAC, OGG o MP3 según la plataforma.
 
-Los formatos `.NKI`, `.NKSN` y `.NCW` se identifican como tipos separados, pero **no se declara compatibilidad con ellos**: su lectura propietaria no está implementada.
+Los formatos `.NKI`, `.NKSN` y `.NCW` se identifican como tipos separados, pero **no se declara compatibilidad con ellos**: su lectura propietaria no está implementada. Los arrays `.NKA` de EXHALE guardan estado de preset, no audio; para obtener un sonido original se necesitan samples WAV/AIFF extraídos o renderizados desde Kontakt. El motor busca assets por nombre de preset y, si no encuentra coincidencia, usa un fallback local claramente aproximado.
 
 ## Formato NKA
 
@@ -152,12 +154,13 @@ El esquema completo, incluidos `slices`, `midi_mapping`, rangos y resolución de
 - `src/Core/`: JSON, presets, bibliotecas y motor de audio sin dependencia de JUCE.
 - `src/Plugin/`: procesador JUCE, carga asíncrona de samples, estado del host y editor.
 - Las voces tienen capacidad fija de 64 y `processBlock` no realiza E/S de disco.
-- El cargador trabaja en un hilo secundario y publica runtimes inmutables con `std::atomic<std::shared_ptr>`.
+- El cargador trabaja en un hilo secundario; el audio usa punteros de lectura protegidos y nunca toca contadores `shared_ptr` en tiempo real.
+- La decodificación se cancela por bloques si el usuario elige otro preset y limita la memoria residente a 64 MiB por preset.
 - Las solicitudes de carga obsoletas se descartan para evitar condiciones de carrera.
 - Los rescans de biblioteca se ejecutan en segundo plano y las categorías se mantienen en caché para no bloquear la interfaz.
 - Importar, guardar, guardar como, duplicar, eliminar y copiar samples se encola en el worker de biblioteca; la GUI y las notificaciones al host se publican mediante el hilo de mensajes de JUCE.
 - Los picos de waveform se calculan durante la carga asíncrona de samples, no al pulsar cada botón.
-- Cada archivo tiene un límite defensivo de 20 millones de frames para evitar asignaciones provocadas por cabeceras corruptas.
+- Cada sample tiene un límite de 3 millones de frames y el preset completo un presupuesto de 64 MiB para evitar asignaciones excesivas en el DAW.
 - El time-stretch usa granos solapados cuando el factor se aleja de 1.0; no es un phase-vocoder offline.
 - En `low_pass` y `high_pass`, 0 significa bypass y 1 significa filtrado máximo.
 

@@ -19,14 +19,15 @@
 namespace m35
 {
 
-// Lightweight browser index. It deliberately contains no Preset or sample
-// data; the full NKA file is read only by loadPreset() after selection.
+// Lightweight browser index. It keeps text metadata only; full preset/sample
+// data is read by loadPreset() after explicit selection.
 struct LibraryEntry
 {
     std::string name;
     std::string category;
     std::filesystem::path path;
     bool favorite = false;
+    std::string searchText;
 };
 
 class PresetLibrary final
@@ -99,6 +100,9 @@ private:
     std::string lastError_;
     std::set<std::string> categories_ { "Custom" };
 
+    mutable std::mutex sampleFilesMutex_;
+    mutable std::map<std::string, std::vector<std::filesystem::path>> sampleFilesCache_;
+
     std::atomic<bool> asyncRescan_ { false };
     std::thread rescanThread_;
     std::mutex rescanMutex_;
@@ -119,6 +123,7 @@ private:
     void loadSettings();
     void persistSettingsLocked() const;
     std::filesystem::path rootForPath (const std::filesystem::path& path) const;
+    std::vector<std::filesystem::path> audioFilesForRoot (const std::filesystem::path& root) const;
     void rescanAndStore (const std::vector<std::filesystem::path>& roots);
     void importSamples (Preset& preset, const std::filesystem::path& sourcePreset,
                         const std::filesystem::path& root);

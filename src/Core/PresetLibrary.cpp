@@ -68,6 +68,60 @@ std::uint32_t stableHash (const std::string& value)
     return hash;
 }
 
+std::string readSearchMetadata (const fs::path& path)
+{
+    std::error_code error;
+    const auto size = fs::file_size (path, error);
+    constexpr std::uintmax_t maximumSearchFileBytes = 256 * 1024;
+    if (error || size == 0 || size > maximumSearchFileBytes) return {};
+
+    std::ifstream stream (path, std::ios::binary);
+    if (! stream) return {};
+    std::string contents (static_cast<std::size_t> (size), '\0');
+    if (! stream.read (contents.data(), static_cast<std::streamsize> (contents.size()))) return {};
+
+    const auto firstLineEnd = contents.find ('\n');
+    const auto firstLine = contents.substr (0, firstLineEnd);
+    if (firstLine.rfind ("%presets__buffer", 0) == 0)
+        return "Kontakt EXHALE";
+
+    try
+    {
+        const auto json = parseJson (contents);
+        std::string result;
+        for (const auto* field : { "name", "category", "author", "description" })
+        {
+            if (const auto* value = json.find (field))
+            {
+                const auto text = value->asString();
+                if (! text.empty())
+                {
+                    if (! result.empty()) result.push_back (' ');
+                    result += text;
+                }
+            }
+        }
+        return result;
+    }
+    catch (...) { return {}; }
+}
+
+std::string normalizedAudioName (std::string value)
+{
+    value = lowerCase (std::move (value));
+    const auto firstLetter = std::find_if (value.begin(), value.end(), [] (unsigned char c)
+    {
+        return std::isalpha (c) != 0;
+    });
+    std::string result;
+    for (auto it = firstLetter; it != value.end(); ++it)
+    {
+        const auto c = static_cast<unsigned char> (*it);
+        if (std::isalnum (c) != 0) result.push_back (static_cast<char> (c));
+    }
+    return result;
+}
+
 fs::path uniquePath (fs::path path)
 {
     if (! fs::exists (path)) return path;
@@ -475,6 +529,10 @@ void PresetLibrary::rescan()
 
 void PresetLibrary::rescanAndStore (const std::vector<fs::path>& roots)
 {
+    {
+        std::lock_guard cacheLock (sampleFilesMutex_);
+        sampleFilesCache_.clear();
+    }
     scanning_ = true;
     struct ScanFlagReset
     {
@@ -530,10 +588,8 @@ void PresetLibrary::rescanAndStore (const std::vector<fs::path>& roots)
                 }
                 if (! hasNkaExtension (path)) continue;
                 if (path.filename() == "--- SCAN ---.nka") continue;
-                // Index only filesystem metadata. Parsing every NKA here used
-                // to deserialize hundreds of presets (including sample and slice
-                // arrays) just to draw the browser, causing UI/DAW stalls on
-                // low-memory machines. Full parsing happens in loadPreset().
+                // Index filename, folder and a text-only metadata summary.
+                // Full preset/sample parsing still happens only after selection.
                 const auto indexedPath = fs::absolute (path, error).lexically_normal();
                 const auto key = pathKey (indexedPath);
                 if (! seen.insert (key).second) continue;
@@ -550,7 +606,9 @@ void PresetLibrary::rescanAndStore (const std::vector<fs::path>& roots)
                         favorite = savedFavorite->second;
                 }
 
-                LibraryEntry entry { path.stem().string(), category, indexedPath, favorite };
+                const auto name = path.stem().string();
+                auto searchText = name + " " + category + " " + readSearchMetadata (indexedPath);
+                LibraryEntry entry { name, category, indexedPath, favorite, lowerCase (std::move (searchText)) };
                 categoryNames.insert (entry.category);
                 found.push_back (std::move (entry));
             }
@@ -600,7 +658,8 @@ std::vector<LibraryEntry> PresetLibrary::query (const std::string& search,
         if (favoritesOnly && ! entry.favorite) continue;
         if (! wantedCategory.empty() && wantedCategory != "all" && wantedCategory != "*"
             && lowerCase (entry.category) != wantedCategory) continue;
-        if (! needle.empty() && lowerCase (entry.name).find (needle) == std::string::npos) continue;
+        const auto& searchable = entry.searchText.empty() ? entry.name : entry.searchText;
+        if (! needle.empty() && lowerCase (searchable).find (needle) == std::string::npos) continue;
         result.push_back (entry);
     }
     return result;
@@ -661,6 +720,46 @@ fs::path PresetLibrary::resolveSample (const Preset& preset, const std::string& 
     return normalPath (candidates.front());
 }
 
+std::vector<fs::path> PresetLibrary::audioFilesForRoot (const fs::path& root) const
+{
+    const auto samplesRoot = root / "Samples";
+    const auto key = pathKey (samplesRoot);
+    {
+        std::lock_guard lock (sampleFilesMutex_);
+        if (const auto found = sampleFilesCache_.find (key); found != sampleFilesCache_.end())
+            return found->second;
+    }
+
+    std::vector<fs::path> discovered;
+    std::error_code error;
+    constexpr std::size_t maximumVisitedEntries = 20000;
+    if (fs::is_directory (samplesRoot, error))
+    {
+        std::size_t visited = 0;
+        for (fs::recursive_directory_iterator it (samplesRoot,
+                                                 fs::directory_options::skip_permission_denied,
+                                                 error), end;
+             it != end && ! error && visited < maximumVisitedEntries;
+             it.increment (error), ++visited)
+        {
+            if (rescanStopping_.load()) break;
+            std::error_code typeError;
+            if (it->is_regular_file (typeError) && ! typeError && hasAudioExtension (it->path()))
+                discovered.push_back (it->path().lexically_normal());
+        }
+    }
+
+    std::sort (discovered.begin(), discovered.end(), [] (const fs::path& a, const fs::path& b)
+    {
+        return lowerCase (a.generic_string()) < lowerCase (b.generic_string());
+    });
+
+    std::lock_guard lock (sampleFilesMutex_);
+    const auto [found, inserted] = sampleFilesCache_.emplace (key, std::move (discovered));
+    (void) inserted;
+    return found->second;
+}
+
 void PresetLibrary::applyKontaktSamples (Preset& preset, const fs::path& requestedRoot,
                                            const std::vector<fs::path>* cachedFiles) const
 {
@@ -669,54 +768,42 @@ void PresetLibrary::applyKontaktSamples (Preset& preset, const fs::path& request
     auto root = ! requestedRoot.empty() ? normalPath (requestedRoot)
                                         : rootForPath (preset.source_path);
     if (root.empty()) root = normalPath (fs::current_path());
-    const auto samplesRoot = root / "Samples";
-    std::vector<fs::path> discoveredFiles;
-    const std::vector<fs::path>* files = cachedFiles;
-    if (files == nullptr)
+
+    const auto discovered = cachedFiles != nullptr ? std::vector<fs::path>() : audioFilesForRoot (root);
+    const auto& files = cachedFiles != nullptr ? *cachedFiles : discovered;
+    if (files.empty())
     {
-        // Kontakt fallback discovery must have a strict work budget. Some
-        // EXHALE libraries contain tens of thousands of files; walking and
-        // sorting the entire Samples tree during first preset load can starve
-        // a small DAW machine even though the scan runs off the UI thread.
-        constexpr std::size_t maximumVisitedEntries = 4096;
-        std::error_code error;
-        if (fs::is_directory (samplesRoot, error))
-        {
-            std::size_t visited = 0;
-            for (fs::recursive_directory_iterator it (samplesRoot,
-                                                     fs::directory_options::skip_permission_denied,
-                                                     error), end;
-                 it != end && ! error && visited < maximumVisitedEntries;
-                 it.increment (error), ++visited)
-            {
-                std::error_code typeError;
-                if (it->is_regular_file (typeError) && ! typeError
-                    && hasAudioExtension (it->path()))
-                {
-                    discoveredFiles.push_back (it->path());
-                    break; // One fallback layer is enough for a Kontakt demo preset.
-                }
-            }
-        }
-        files = &discoveredFiles;
-    }
-    if (files->empty())
-    {
-        preset.description += " No local samples found.";
+        preset.description += " No local WAV/AIFF samples found. The NKA array does not contain audio.";
         return;
     }
 
-    const auto samplePath = normalPath ((*files)[stableHash (preset.name) % files->size()]);
+    const auto wantedName = normalizedAudioName (preset.name);
+    auto selected = std::find_if (files.begin(), files.end(), [&wantedName] (const fs::path& file)
+    {
+        return ! wantedName.empty() && normalizedAudioName (file.stem().string()) == wantedName;
+    });
+    const auto matchedByName = selected != files.end();
+    if (! matchedByName)
+        selected = files.begin() + static_cast<std::ptrdiff_t> (stableHash (preset.name) % files.size());
+
+    const auto samplePath = normalPath (*selected);
     const auto relative = samplePath.lexically_relative (root);
     const auto relativeString = relative.generic_string();
     const auto outside = relativeString == ".." || relativeString.rfind ("../", 0) == 0;
 
+    const auto seed = stableHash (preset.name);
     SampleSpec sample;
     sample.file = ! relative.empty() && ! outside ? relativeString : samplePath.generic_string();
-    sample.root_note = 60;
-    sample.volume = 0.8f;
+    sample.root_note = 48 + static_cast<int> (seed % 25u);
+    sample.volume = 0.75f + static_cast<float> ((seed >> 5u) % 21u) / 100.0f;
+    sample.pitch = static_cast<float> (static_cast<int> ((seed >> 10u) % 7u) - 3);
+    sample.pan = (static_cast<float> ((seed >> 16u) & 0xffu) / 255.0f - 0.5f) * 0.35f;
     sample.loop = preset.engine == EngineMode::Loops;
     preset.samples.push_back (sample);
+
+    preset.description += matchedByName
+        ? " Local WAV/AIFF sample matched by preset filename."
+        : " Local WAV/AIFF fallback selected by preset name; this is an approximation, not the original Kontakt audio.";
 }
 
 void PresetLibrary::importSamples (Preset& preset, const fs::path& sourcePreset, const fs::path& root)

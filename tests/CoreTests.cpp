@@ -138,6 +138,8 @@ void testLibrary (const fs::path& temporary)
     require (library.addRoot (root), "Add library root");
     require (library.entries().size() == 1, "Library scan");
     require (library.query ("test", "Ambient").size() == 1, "Library search/filter");
+    require (library.query ("Unicode").size() == 1, "Browser search includes preset descriptions");
+    require (library.query ("A test preset").size() == 1, "Browser search includes full descriptive text");
     std::ofstream (root / "Presets" / "Ambient" / "Legacy.nki") << "not supported";
     library.rescan();
     require (library.lastError().find ("unsupported proprietary format") != std::string::npos,
@@ -217,7 +219,9 @@ void testKontaktNka (const fs::path& temporary)
     const auto root = temporary / "KontaktLibrary";
     fs::create_directories (root / "Presets" / "EXHALE");
     fs::create_directories (root / "Samples" / "Vocal");
-    std::ofstream (root / "Samples" / "Vocal" / "test.wav") << "test";
+    std::ofstream (root / "Samples" / "Vocal" / "Test.wav") << "test";
+    std::ofstream (root / "Samples" / "Vocal" / "Loop.wav") << "loop";
+    std::ofstream (root / "Samples" / "Vocal" / "Slice.wav") << "slice";
     writeKontaktFixture (root / "Presets" / "EXHALE" / "001. Test.nka", 0x10000000);
     writeKontaktFixture (root / "Presets" / "EXHALE" / "002. Loop.nka", 0x40000000);
     writeKontaktFixture (root / "Presets" / "EXHALE" / "003. Slice.nka", 0x20000000);
@@ -237,20 +241,23 @@ void testKontaktNka (const fs::path& temporary)
     require (library.addRoot (root), "Add Kontakt NKA library");
     const auto entries = library.entries();
     require (entries.size() == 3, "Kontakt scan control is excluded from the preset list");
+    std::vector<std::string> matchedAudioFiles;
     for (const auto& entry : entries)
     {
-        // The list entry contains only path/name/category. Kontakt format
-        // parsing and fallback sample discovery occur after explicit selection.
         require (! entry.name.empty() && entry.category == "EXHALE",
                  "Kontakt index contains labels only");
-
         const auto loaded = library.loadPreset (entry.path);
         require (loaded.from_kontakt_nka && loaded.samples.size() == 1,
-                 "Kontakt import receives a local fallback sample");
-        require (fs::is_regular_file (library.resolveSample (loaded,
-                                                            loaded.samples.front().file)),
-                 "Kontakt fallback sample resolves");
+                 "Kontakt import receives one local audio layer");
+        const auto resolved = library.resolveSample (loaded, loaded.samples.front().file);
+        require (fs::is_regular_file (resolved), "Kontakt sample path resolves");
+        matchedAudioFiles.push_back (resolved.filename().string());
     }
+    std::sort (matchedAudioFiles.begin(), matchedAudioFiles.end());
+    require (matchedAudioFiles == std::vector<std::string> { "Loop.wav", "Slice.wav", "Test.wav" },
+             "Different Kontakt presets are not all assigned the first audio file");
+    require (library.query ("kontakt").size() == 3,
+             "Browser search finds native Kontakt presets by indexed metadata");
 }
 
 void testAsyncLibrary (const fs::path& temporary)
