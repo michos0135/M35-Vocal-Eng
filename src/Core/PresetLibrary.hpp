@@ -19,9 +19,12 @@
 namespace m35
 {
 
+// Lightweight browser index. It deliberately contains no Preset or sample
+// data; the full NKA file is read only by loadPreset() after selection.
 struct LibraryEntry
 {
-    Preset preset;
+    std::string name;
+    std::string category;
     std::filesystem::path path;
     bool favorite = false;
 };
