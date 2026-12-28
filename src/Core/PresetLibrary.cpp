@@ -170,8 +170,10 @@ PresetLibrary::PresetLibrary (fs::path settingsFile, bool asynchronous)
 #endif
     }
 
-    if (asyncRescan_.load()) enableAsyncRescan();
-    rescan();
+    if (asyncRescan_.load())
+        enableAsyncRescan();
+    else
+        rescan();
 }
 
 PresetLibrary::~PresetLibrary()
