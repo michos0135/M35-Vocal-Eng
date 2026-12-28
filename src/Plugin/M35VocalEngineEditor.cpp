@@ -968,12 +968,19 @@ void M35VocalEngineEditor::timerCallback()
     if (processor.getLibrary().getRevision() != observedLibraryRevision) refreshBrowser();
     waveform.setPeaks (processor.getWaveformPeaks (160));
 
-    const auto loading = processor.isInitialLoadPending();
+    const auto scanning = processor.getLibrary().isScanning();
+    const auto loading = processor.isInitialLoadPending() || scanning;
+    if (loading && ! wasLoading)
+    {
+        loadingStartedAt = juce::Time::getMillisecondCounter();
+        loadingTimeoutLogged = false;
+    }
+    wasLoading = loading;
     loadingBar.setVisible (loading);
     loadingLabel.setVisible (loading);
     if (loading)
     {
-        if (processor.getLibrary().getRevision() == 0)
+        if (scanning)
         {
             loadingProgress = -1.0;
             loadingLabel.setText ("SCANNING PRESET LIBRARY...", juce::dontSendNotification);
