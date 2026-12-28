@@ -68,6 +68,7 @@ private:
     juce::String lastLoggedError;
     juce::uint32 loadingStartedAt = 0;
     bool loadingTimeoutLogged = false;
+    bool wasLoading = false;
 
     juce::TextEditor searchEditor;
     juce::TextEditor nameEditor;
