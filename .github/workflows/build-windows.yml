@@ -58,6 +58,23 @@ jobs:
           }
           Get-Item $binary | Select-Object FullName, Length
 
+      - name: Validate VST3 host compatibility with pluginval
+        shell: pwsh
+        run: |
+          $pluginvalZip = "pluginval_Windows.zip"
+          Invoke-WebRequest -Uri "https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip" -OutFile $pluginvalZip
+          Expand-Archive -LiteralPath $pluginvalZip -DestinationPath "pluginval" -Force
+          $pluginval = Get-ChildItem -Path "pluginval" -Filter "pluginval.exe" -Recurse | Select-Object -First 1
+          if ($null -eq $pluginval) {
+            throw "pluginval.exe was not found in the downloaded package"
+          }
+          $binary = "build-windows/M35VocalEngine_artefacts/Release/VST3/M35 Vocal Engine.vst3"
+          & $pluginval.FullName validate --strictness-level 5 --timeout-ms 30000 --output-dir "pluginval-results" $binary
+          $exitCode = $LASTEXITCODE
+          if ($exitCode -ne 0) {
+            throw "pluginval validation failed with exit code $exitCode"
+          }
+
       - name: Upload build log
         if: always()
         uses: actions/upload-artifact@v4
@@ -67,6 +84,7 @@ jobs:
             build-windows/build.log
             build-windows/inno-setup-install.log
             build-windows/installer.log
+            pluginval-results/
           if-no-files-found: warn
 
       - name: Run core tests
