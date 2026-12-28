@@ -484,6 +484,7 @@ void PresetLibrary::rescanAndStore (const std::vector<fs::path>& roots)
 
     for (const auto& root : roots)
     {
+        if (rescanStopping_.load()) return;
         const auto scanRoot = fs::is_directory (root / "Presets") ? root / "Presets" : root;
         std::error_code error;
         if (! fs::is_directory (scanRoot, error)) continue;
@@ -497,6 +498,7 @@ void PresetLibrary::rescanAndStore (const std::vector<fs::path>& roots)
             for (fs::directory_iterator it (presetsRoot, fs::directory_options::skip_permission_denied, categoryError), end;
                  it != end && ! categoryError; it.increment (categoryError))
             {
+                if (rescanStopping_.load()) return;
                 if (it->is_directory()) categoryNames.insert (it->path().filename().string());
             }
         }
@@ -506,6 +508,7 @@ void PresetLibrary::rescanAndStore (const std::vector<fs::path>& roots)
             for (fs::recursive_directory_iterator it (scanRoot, fs::directory_options::skip_permission_denied), end;
                  it != end; ++it)
             {
+                if (rescanStopping_.load()) return;
                 const auto path = it->path();
                 if (it->is_directory())
                 {
@@ -552,6 +555,8 @@ void PresetLibrary::rescanAndStore (const std::vector<fs::path>& roots)
             errors.push_back (scanRoot.string() + ": " + errorValue.what());
         }
     }
+
+    if (rescanStopping_.load()) return;
 
     std::sort (found.begin(), found.end(), [] (const LibraryEntry& a, const LibraryEntry& b)
     {
