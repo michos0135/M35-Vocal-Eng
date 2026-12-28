@@ -76,6 +76,7 @@ private:
     };
 
     m35::PresetLibrary library { std::filesystem::path {}, true };
+    std::atomic<bool> libraryInitializationStarted { false };
     m35::AudioEngine engine;
     std::atomic<int> selectedSample { 0 };
 
@@ -102,6 +103,7 @@ private:
     bool initialLoadReady = false;
     bool initialLoadDestroying = false;
 
+    void startLibraryInitialization();
     void handleAsyncUpdate() override;
     void timerCallback() override;
     void loadInitialPresetOnWorker (const std::filesystem::path& path);
