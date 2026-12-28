@@ -305,7 +305,8 @@ juce::AudioProcessorValueTreeState::ParameterLayout M35VocalEngineProcessor::cre
 
 void M35VocalEngineProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
-    startLibraryInitialization();
+    // Do not start library work or post message-thread updates here. Some hosts
+    // may call prepareToPlay from a real-time-sensitive thread.
     engine.prepare (sampleRate, samplesPerBlock);
 }
 
