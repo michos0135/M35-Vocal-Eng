@@ -937,16 +937,18 @@ void M35VocalEngineEditor::paintListBoxItem (int row, juce::Graphics& g, int wid
 
     g.setColour (rowIsSelected ? textColour : textColour.withAlpha (0.88f));
     g.setFont (juce::FontOptions (14.0f, juce::Font::bold));
-    g.drawText (juce::String::fromUTF8 (entry.preset.name.c_str()), 14, 5,
+    g.drawText (juce::String::fromUTF8 (entry.name.c_str()), 14, 5,
                 juce::jmax (20, width - 58), 22, juce::Justification::left);
     g.setFont (juce::FontOptions (11.0f));
     g.setColour (mutedColour);
-    g.drawText (juce::String::fromUTF8 (entry.preset.category.c_str()), 14, 32,
+    g.drawText (juce::String::fromUTF8 (entry.category.c_str()), 14, 32,
                 juce::jmax (20, width - 94), 17, juce::Justification::left);
 
-    const auto mode = juce::String::fromUTF8 (m35::engineToString (entry.preset.engine).c_str());
+    // Engine metadata belongs to the NKA body and is intentionally not read
+    // until selection, so the browser uses a neutral preset badge.
+    const auto mode = juce::String ("PRESET");
     const auto badgeX = juce::jmax (0, width - 78);
-    const auto badgeColour = entry.preset.engine == m35::EngineMode::Loops ? blueColour : violetColour;
+    const auto badgeColour = violetColour;
     g.setColour (badgeColour.withAlpha (rowIsSelected ? 0.34f : 0.17f));
     g.fillRoundedRectangle (static_cast<float> (badgeX), 30.0f, 64.0f, 19.0f, 5.0f);
     g.setColour (badgeColour);
