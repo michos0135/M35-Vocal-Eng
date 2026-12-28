@@ -944,9 +944,12 @@ void M35VocalEngineEditor::paintListBoxItem (int row, juce::Graphics& g, int wid
     g.drawText (juce::String::fromUTF8 (entry.preset.category.c_str()), 14, 32,
                 juce::jmax (20, width - 94), 17, juce::Justification::left);
 
-    const auto mode = juce::String::fromUTF8 (m35::engineToString (entry.preset.engine).c_str());
+    const auto mode = entry.metadataOnly
+        ? juce::String ("PRESET")
+        : juce::String::fromUTF8 (m35::engineToString (entry.preset.engine).c_str());
     const auto badgeX = juce::jmax (0, width - 78);
-    const auto badgeColour = entry.preset.engine == m35::EngineMode::Loops ? blueColour : violetColour;
+    const auto badgeColour = entry.metadataOnly ? mutedColour
+        : (entry.preset.engine == m35::EngineMode::Loops ? blueColour : violetColour);
     g.setColour (badgeColour.withAlpha (rowIsSelected ? 0.34f : 0.17f));
     g.fillRoundedRectangle (static_cast<float> (badgeX), 30.0f, 64.0f, 19.0f, 5.0f);
     g.setColour (badgeColour);
