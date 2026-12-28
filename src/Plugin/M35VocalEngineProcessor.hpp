@@ -93,6 +93,7 @@ private:
     std::condition_variable loaderCondition;
     std::deque<LoadRequest> loadQueue;
     bool loaderStopping = false;
+    std::atomic<bool> loaderStartPending { false };
     std::atomic<std::uint64_t> loadGeneration { 0 };
     // Host parameter notifications and library I/O are deferred until the
     // message thread can run after the host has finished constructing the VST3.

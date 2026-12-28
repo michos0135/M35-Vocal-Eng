@@ -110,6 +110,30 @@ void M35VocalEngineProcessor::timerCallback()
 
 void M35VocalEngineProcessor::handleAsyncUpdate()
 {
+    // A preset can be restored by a host callback before the editor exists.
+    // Do not create threads from setStateInformation()/host callbacks. Start
+    // the sample worker on this deferred message-thread turn instead.
+    bool startedLoader = false;
+    bool loaderStartFailed = false;
+    {
+        std::lock_guard lock (loaderMutex);
+        if (loaderStartPending.exchange (false) && ! loaderStopping && ! loaderThread.joinable())
+        {
+            try
+            {
+                loaderThread = std::thread (&M35VocalEngineProcessor::loaderLoop, this);
+                startedLoader = true;
+            }
+            catch (...)
+            {
+                loadQueue.clear();
+                loaderStartFailed = true;
+            }
+        }
+    }
+    if (startedLoader) loaderCondition.notify_one();
+    if (loaderStartFailed) setError ("Could not start the sample loader thread");
+
     if (! initialLoadPending.load())
     {
         stopTimer();
@@ -595,28 +619,29 @@ void M35VocalEngineProcessor::requestRuntime (const m35::Preset& preset)
     LoadRequest request;
     request.generation = loadGeneration.fetch_add (1) + 1;
     request.preset = preset;
-    // Path resolution can query the filesystem. Keep it off the message
-    // thread; start the worker only when a preset actually needs decoding.
+
+    bool workerAlreadyRunning = false;
+    bool scheduleWorkerStart = false;
     {
         std::lock_guard lock (loaderMutex);
         if (loaderStopping) return;
-        if (! loaderThread.joinable())
-        {
-            try
-            {
-                loaderThread = std::thread (&M35VocalEngineProcessor::loaderLoop, this);
-            }
-            catch (...)
-            {
-                setError ("Could not start the sample loader thread");
-                return;
-            }
-        }
+
         // A new selection supersedes queued presets that have not started.
         loadQueue.clear();
         loadQueue.push_back (std::move (request));
+
+        workerAlreadyRunning = loaderThread.joinable();
+        if (! workerAlreadyRunning)
+        {
+            loaderStartPending = true;
+            scheduleWorkerStart = true;
+        }
     }
-    loaderCondition.notify_one();
+
+    if (workerAlreadyRunning)
+        loaderCondition.notify_one();
+    else if (scheduleWorkerStart)
+        triggerAsyncUpdate();
 }
 
 void M35VocalEngineProcessor::loaderLoop()
