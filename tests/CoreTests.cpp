@@ -258,6 +258,20 @@ void testKontaktNka (const fs::path& temporary)
              "Different Kontakt presets are not all assigned the first audio file");
     require (library.query ("kontakt").size() == 3,
              "Browser search finds native Kontakt presets by indexed metadata");
+
+    const auto externalPresetRoot = temporary / "KontaktExternal";
+    fs::create_directories (externalPresetRoot);
+    writeKontaktFixture (externalPresetRoot / "001. Test.nka", 0x10000000);
+    const auto importedPath = library.importFile (
+        externalPresetRoot / "001. Test.nka", root, "Imported");
+    const auto importedPreset = library.loadPreset (importedPath);
+    require (! importedPreset.from_kontakt_nka && importedPreset.samples.size() == 1,
+             "Import NKA converts an external Kontakt preset into an M35 preset with a destination sample");
+    const auto importedSample = library.resolveSample (importedPreset, importedPreset.samples.front().file);
+    require (fs::is_regular_file (importedSample)
+             && importedSample.parent_path().filename() == "Imported"
+             && importedSample.filename() == "Test.wav",
+             "External Kontakt NKA imports from the destination library's audio pool");
 }
 
 void testAsyncLibrary (const fs::path& temporary)

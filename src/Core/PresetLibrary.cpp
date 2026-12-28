@@ -883,7 +883,19 @@ fs::path PresetLibrary::importFile (const fs::path& source, const fs::path& requ
     auto root = normalPath (requestedRoot);
     if (lowerCase (root.filename().string()) == "presets") root = root.parent_path();
     if (! fs::is_directory (root)) throw std::invalid_argument ("Import library does not exist");
-    auto preset = loadPreset (source);
+    // Raw Kontakt arrays do not contain audio paths. When importing one from
+    // outside this library, associate its name with audio in the destination
+    // library rather than looking relative to FL Studio's working directory.
+    auto preset = Preset::load (source);
+    if (preset.from_kontakt_nka)
+    {
+        preset.library_root = root;
+        applyKontaktSamples (preset, root);
+    }
+    else
+    {
+        preset = loadPreset (source);
+    }
     if (! category.empty()) preset.category = safeFileName (category);
     if (preset.category.empty()) preset.category = "Custom";
     importSamples (preset, source, root);
