@@ -70,20 +70,20 @@ void M35VocalEngineProcessor::startLibraryInitialization()
 {
     if (libraryInitializationStarted.exchange (true)) return;
 
-    // A project may restore a library outside the default install folder.
-    // Register that root before scanning, but do all enumeration on the worker.
-    const auto preset = getCurrentPreset();
-    if (preset.library_root.empty()
-        || ! library.addRoot (preset.library_root, false))
-        library.rescan();
-
-    // AsyncUpdater runs the initial preset application on JUCE's message
-    // thread, after the host has completed the processor lifecycle callback.
-    if (initialLoadPending.load())
+    // prepareToPlay may run on the host's audio thread. Queue all path checks,
+    // settings writes, and directory enumeration on PresetLibrary's worker.
+    const auto root = getCurrentPreset().library_root;
+    library.runAsync ([this, root]
     {
-        startTimerHz (10);
+        if (root.empty() || ! library.addRoot (root, false))
+            library.rescan();
+    });
+
+    // AsyncUpdater is thread-safe and transfers initial preset application to
+    // JUCE's message thread. If the scan is still running, handleAsyncUpdate
+    // starts its polling timer there.
+    if (initialLoadPending.load())
         triggerAsyncUpdate();
-    }
 }
 
 void M35VocalEngineProcessor::timerCallback()
