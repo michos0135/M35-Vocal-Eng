@@ -75,7 +75,7 @@ jobs:
           }
           New-Item -ItemType Directory -Force "pluginval-results" | Out-Null
           $binary = "build-windows/M35VocalEngine_artefacts/Release/VST3/M35 Vocal Engine.vst3"
-          $arguments = 'validate --strictness-level 5 --timeout-ms 30000 --output-dir "pluginval-results" "' + $binary + '"'
+          $arguments = '--strictness-level 5 --timeout-ms 30000 --output-dir "pluginval-results" --validate "' + $binary + '"'
           $process = Start-Process -FilePath $pluginval.FullName -ArgumentList $arguments -NoNewWindow -Wait -PassThru
           Write-Host "pluginval process exit code: $($process.ExitCode)"
           if ($process.ExitCode -ne 0) {
