@@ -49,15 +49,9 @@ M35VocalEngineProcessor::M35VocalEngineProcessor()
 {
     try
     {
-        library.rescan();
+        // Keep construction cheap for VST3 scanners. Library scanning and the
+        // first preset load are started later from prepareToPlay/createEditor.
         loaderThread = std::thread (&M35VocalEngineProcessor::loaderLoop, this);
-
-        // Do not scan, decode a preset, or notify parameters from the VST3
-        // constructor. AsyncUpdater runs on the message thread after creation.
-        // The timer is a fallback for hosts that drop an early async message;
-        // handleAsyncUpdate waits for the first completed library scan.
-        startTimerHz (10);
-        triggerAsyncUpdate();
     }
     catch (...)
     {
@@ -69,6 +63,26 @@ M35VocalEngineProcessor::M35VocalEngineProcessor()
         if (loaderThread.joinable()) loaderThread.join();
         library.shutdown();
         throw;
+    }
+}
+
+void M35VocalEngineProcessor::startLibraryInitialization()
+{
+    if (libraryInitializationStarted.exchange (true)) return;
+
+    // A project may restore a library outside the default install folder.
+    // Register that root before scanning, but do all enumeration on the worker.
+    const auto preset = getCurrentPreset();
+    if (preset.library_root.empty()
+        || ! library.addRoot (preset.library_root, false))
+        library.rescan();
+
+    // AsyncUpdater runs the initial preset application on JUCE's message
+    // thread, after the host has completed the processor lifecycle callback.
+    if (initialLoadPending.load())
+    {
+        startTimerHz (10);
+        triggerAsyncUpdate();
     }
 }
 
@@ -291,6 +305,7 @@ juce::AudioProcessorValueTreeState::ParameterLayout M35VocalEngineProcessor::cre
 
 void M35VocalEngineProcessor::prepareToPlay (double sampleRate, int samplesPerBlock)
 {
+    startLibraryInitialization();
     engine.prepare (sampleRate, samplesPerBlock);
 }
 
@@ -384,6 +399,7 @@ void M35VocalEngineProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
 
 juce::AudioProcessorEditor* M35VocalEngineProcessor::createEditor()
 {
+    startLibraryInitialization();
     return new M35VocalEngineEditor (*this);
 }
 
@@ -793,7 +809,8 @@ void M35VocalEngineProcessor::setStateInformation (const void* data, int sizeInB
             preset.source_path = std::filesystem::path (state->getStringAttribute ("presetPath").toStdString());
             preset.library_root = std::filesystem::path (state->getStringAttribute ("libraryRoot").toStdString());
             const auto root = state->getStringAttribute ("libraryRoot");
-            if (root.isNotEmpty()) library.addRoot (std::filesystem::path (root.toStdString()), false);
+            if (root.isNotEmpty() && libraryInitializationStarted.load())
+                library.addRoot (std::filesystem::path (root.toStdString()), false);
             const auto restoredSample = state->getIntAttribute ("selectedSample", 0);
             const auto sampleCount = static_cast<int> (preset.samples.size());
             selectedSample = sampleCount > 0 ? std::clamp (restoredSample, 0, sampleCount - 1) : 0;
