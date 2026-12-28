@@ -866,7 +866,9 @@ bool PresetLibrary::deletePreset (const fs::path& path)
 
 void PresetLibrary::setFavorite (const fs::path& path, bool favorite)
 {
-    const auto key = pathKey (path);
+    // Canonicalize this one user-supplied path so aliases/junctions match the
+    // already-normalized paths stored in the lightweight browser index.
+    const auto key = pathKey (normalPath (path));
     {
         std::lock_guard lock (mutex_);
         favorites_[key] = favorite;
