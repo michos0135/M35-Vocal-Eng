@@ -517,6 +517,12 @@ void PresetLibrary::rescanAndStore (const std::vector<fs::path>& roots)
                     continue;
                 }
                 if (! it->is_regular_file()) continue;
+                const auto extension = lowerCase (path.extension().string());
+                if (extension == ".nki" || extension == ".nksn" || extension == ".ncw")
+                {
+                    errors.push_back (path.string() + ": unsupported proprietary format (not loaded)");
+                    continue;
+                }
                 if (! hasNkaExtension (path)) continue;
                 if (path.filename() == "--- SCAN ---.nka") continue;
                 const auto key = pathKey (path);
