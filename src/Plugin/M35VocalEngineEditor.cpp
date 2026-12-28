@@ -9,13 +9,13 @@
 namespace
 {
 
-const juce::Colour backgroundColour (0xff080708);
-const juce::Colour panelColour (0xff141014);
-const juce::Colour panelLightColour (0xff302027);
-const juce::Colour violetColour (0xff8f1d2c);
-const juce::Colour blueColour (0xffc04452);
-const juce::Colour textColour (0xfff8f5f6);
-const juce::Colour mutedColour (0xffa99ba0);
+const juce::Colour backgroundColour (0xff0a0c10);
+const juce::Colour panelColour (0xff141820);
+const juce::Colour panelLightColour (0xff28313d);
+const juce::Colour violetColour (0xffd93650);
+const juce::Colour blueColour (0xffff7185);
+const juce::Colour textColour (0xfff2f4f7);
+const juce::Colour mutedColour (0xff98a2b1);
 
 std::filesystem::path fromJuceFile (const juce::File& file)
 {
@@ -113,12 +113,12 @@ void M35LookAndFeel::drawButtonBackground (juce::Graphics& g, juce::Button& butt
     if (shouldDrawButtonAsDown) colour = colour.darker (0.18f);
     else if (shouldDrawButtonAsHighlighted) colour = colour.brighter (0.16f);
     g.setColour (colour);
-    g.fillRoundedRectangle (bounds, 8.0f);
+    g.fillRoundedRectangle (bounds, 10.0f);
     g.setColour (colour.brighter (0.16f).withAlpha (0.42f));
     g.fillRect (bounds.getX() + 7.0f, bounds.getY() + 1.0f,
                 juce::jmax (0.0f, bounds.getWidth() - 14.0f), 1.0f);
     g.setColour ((button.getToggleState() ? violetColour : panelLightColour).withAlpha (0.95f));
-    g.drawRoundedRectangle (bounds.reduced (0.5f), 8.0f, 1.0f);
+    g.drawRoundedRectangle (bounds.reduced (0.5f), 10.0f, 1.1f);
 }
 
 void M35LookAndFeel::drawRotarySlider (juce::Graphics& g, int x, int y, int width, int height,
@@ -157,7 +157,7 @@ void M35WaveformView::setPeaks (std::vector<float> newPeaks)
 
 void M35WaveformView::paint (juce::Graphics& g)
 {
-    g.fillAll (juce::Colour (0xff0c101b));
+    g.fillAll (juce::Colour (0xff10151d));
     g.setColour (panelLightColour);
     for (int i = 1; i < 4; ++i)
     {
@@ -1020,33 +1020,34 @@ void M35VocalEngineEditor::paint (juce::Graphics& g)
     g.addTransform (juce::AffineTransform::scale (uiScale));
 
     // Restrained ambient colour keeps the dark studio theme from looking flat.
-    g.setColour (blueColour.withAlpha (0.035f));
+    // Subtle studio lighting and a restrained graphite/crimson palette.
+    g.setColour (blueColour.withAlpha (0.045f));
     g.fillEllipse (1030.0f, -190.0f, 520.0f, 520.0f);
-    g.setColour (violetColour.withAlpha (0.025f));
+    g.setColour (violetColour.withAlpha (0.035f));
     g.fillEllipse (-180.0f, 650.0f, 430.0f, 430.0f);
 
     int panelIndex = 0;
     for (auto* bounds : { &browserBounds, &centerBounds, &effectsBounds, &footerBounds })
     {
         g.setColour (panelColour);
-        g.fillRoundedRectangle (bounds->toFloat(), 12.0f);
-        g.setColour (panelLightColour.withAlpha (0.82f));
-        g.drawRoundedRectangle (bounds->toFloat(), 12.0f, 1.0f);
-        g.setColour ((panelIndex++ == 0 ? blueColour : violetColour).withAlpha (0.78f));
-        g.fillRoundedRectangle (bounds->getX() + 16.0f, bounds->getY() + 1.0f, 46.0f, 2.0f, 1.0f);
+        g.fillRoundedRectangle (bounds->toFloat(), 14.0f);
+        g.setColour (panelLightColour.withAlpha (0.95f));
+        g.drawRoundedRectangle (bounds->toFloat(), 14.0f, 1.0f);
+        const auto accent = panelIndex++ == 0 ? blueColour : violetColour;
+        g.setColour (accent.withAlpha (0.9f));
+        g.fillRoundedRectangle (bounds->getX() + 14.0f, bounds->getY() + 1.0f, 38.0f, 2.5f, 1.2f);
     }
 
     g.setColour (violetColour);
-    g.fillRoundedRectangle (18.0f, 8.0f, 5.0f, 24.0f, 2.5f);
-    g.setFont (juce::FontOptions (20.0f, juce::Font::bold));
-    g.drawText ("M35  /  VOCAL ENGINE", 32, 5, 350, 28, juce::Justification::left);
+    g.fillRoundedRectangle (18.0f, 8.0f, 4.0f, 24.0f, 2.0f);
+    g.setColour (textColour);
+    g.setFont (juce::FontOptions (21.0f, juce::Font::bold));
+    g.drawText ("M35", 31, 4, 64, 30, juce::Justification::left);
     g.setColour (mutedColour);
     g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
-    g.drawText ("VST3  /  VOCAL PRESETS", 400, 12, 260, 16, juce::Justification::left);
-    g.setColour (blueColour.withAlpha (0.85f));
-    g.fillRect (32, 35, 64, 2);
-    g.setColour (violetColour.withAlpha (0.75f));
-    g.fillRect (100, 35, 28, 2);
+    g.drawText ("VOCAL ENGINE", 99, 12, 150, 16, juce::Justification::left);
+    g.setColour (blueColour.withAlpha (0.9f));
+    g.fillRoundedRectangle (32.0f, 35.0f, 62.0f, 2.0f, 1.0f);
     g.setColour (panelLightColour);
     g.drawLine (12.0f, 40.0f, canvas.getWidth() - 12.0f, 40.0f, 1.0f);
 }
