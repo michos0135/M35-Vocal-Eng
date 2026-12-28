@@ -101,7 +101,7 @@ private:
     std::mutex rescanMutex_;
     std::condition_variable rescanCondition_;
     bool rescanRequested_ = false;
-    bool rescanStopping_ = false;
+    std::atomic<bool> rescanStopping_ { false };
     std::function<void()> rescanCallback_;
 
     struct AsyncTaskItem
