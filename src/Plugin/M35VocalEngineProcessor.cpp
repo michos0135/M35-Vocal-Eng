@@ -101,70 +101,14 @@ void M35VocalEngineProcessor::handleAsyncUpdate()
         return;
     }
 
-    // The library is asynchronous. An empty entries() result can mean either
-    // "scan still running" or "scan finished with no presets"; revision zero
-    // distinguishes those cases. Do not permanently load an empty Untitled
-    // preset merely because the first async message arrived too early.
+    // Wait for the metadata scan, but never decode an audio file as part of
+    // plug-in startup. Loading the first preset used to run immediately after
+    // indexing and made every host pay the cost of sample I/O/decoding just
+    // for opening the editor. Users load audio only after choosing a preset.
     if (library.getRevision() == 0)
     {
         startTimerHz (10);
         return;
-    }
-
-    std::shared_ptr<m35::Preset> loaded;
-    std::string loadError;
-    bool ready = false;
-    bool scheduled = false;
-    {
-        std::lock_guard lock (initialLoadMutex);
-        ready = initialLoadReady;
-        scheduled = initialLoadScheduled;
-        if (ready)
-        {
-            loaded = initialPreset;
-            loadError = initialLoadError;
-        }
-    }
-
-    if (! ready && scheduled)
-    {
-        startTimerHz (10);
-        return;
-    }
-
-    if (! ready)
-    {
-        // Do not hold initialLoadMutex while calling into the library: the
-        // worker takes these locks in the opposite order while loading a file.
-        const auto initialEntries = library.entries();
-        bool waiting = false;
-        bool schedule = false;
-        std::filesystem::path path;
-        {
-            std::lock_guard lock (initialLoadMutex);
-            waiting = initialLoadScheduled;
-            if (! waiting && ! initialEntries.empty())
-            {
-                initialLoadScheduled = true;
-                schedule = true;
-                path = initialEntries.front().path;
-            }
-        }
-
-        if (waiting)
-        {
-            // The worker will trigger another update when the file is ready.
-            // Keep the timer as a fallback if the host drops that message.
-            startTimerHz (10);
-            return;
-        }
-        if (schedule)
-        {
-            library.runAsync ([this, path] { loadInitialPresetOnWorker (path); });
-            startTimerHz (10);
-            return;
-        }
-        // A completed scan with no presets is a valid empty initial state.
     }
 
     if (! initialLoadPending.exchange (false))
@@ -176,9 +120,10 @@ void M35VocalEngineProcessor::handleAsyncUpdate()
 
     try
     {
-        if (ready && loaded != nullptr) loadPresetData (*loaded);
-        else loadPresetData (m35::Preset {});
-        if (! loadError.empty()) setError (juce::String::fromUTF8 (loadError.c_str()));
+        // Start from a lightweight, silent state. Preset selection remains
+        // asynchronous through the library worker and the dedicated audio
+        // loader thread.
+        loadPresetData (m35::Preset {});
     }
     catch (const std::exception& error)
     {
