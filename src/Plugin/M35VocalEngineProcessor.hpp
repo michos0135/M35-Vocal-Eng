@@ -52,6 +52,7 @@ public:
     m35::Preset getCurrentPreset() const;
     std::filesystem::path getCurrentPresetPath() const;
     juce::String getLastError() const;
+    bool isInitialLoadPending() const { return initialLoadPending.load(); }
     std::vector<float> getWaveformPeaks (int numberOfPeaks);
 
     void setPresetChangedCallback (std::function<void (const m35::Preset&)> callback);
