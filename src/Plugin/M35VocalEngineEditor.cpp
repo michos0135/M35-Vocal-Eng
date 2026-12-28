@@ -190,13 +190,25 @@ void M35WaveformView::paint (juce::Graphics& g)
 M35VocalEngineEditor::M35VocalEngineEditor (M35VocalEngineProcessor& processorToUse)
     : juce::AudioProcessorEditor (processorToUse), processor (processorToUse)
 {
-    setLookAndFeel (&lookAndFeel);
+    // Return a correctly sized but lightweight view immediately. Component
+    // creation, APVTS attachments and callbacks are initialized on the next
+    // message-loop turn, outside the host's VST3 createEditor() callback.
+    setSize (1050, 675);
+    juce::Component::SafePointer<M35VocalEngineEditor> safeThis (this);
+    juce::MessageManager::callAsync ([safeThis]
+    {
+        if (auto* self = safeThis.getComponent(); self != nullptr)
+            self->initializeUI();
+    });
+}
+
+void M35VocalEngineEditor::initializeUI()
+{
+    if (uiInitialized) return;
+setLookAndFeel (&lookAndFeel);
     canvas.setBounds (0, 0, 1400, 900);
     canvas.setTransform (juce::AffineTransform::scale (uiScale));
     juce::AudioProcessorEditor::addAndMakeVisible (canvas);
-    // Keep the original fixed-size editor behaviour. Adding a resizable corner
-    // and constraints can make FL Studio's VST3 wrapper repeatedly resize it.
-    setSize (1050, 675); // 75% of the 1400x900 design canvas
 
     for (auto* label : { &browserTitle, &centerTitle, &effectsTitle })
     {
@@ -623,20 +635,16 @@ M35VocalEngineEditor::M35VocalEngineEditor (M35VocalEngineProcessor& processorTo
             if (auto* self = safeThis.getComponent(); self != nullptr) self->refreshPreset (changed);
         });
     });
+    // Finish constructing the controls only after the host's createEditor()
+    // callback has returned. FL Studio can re-enter VST3 parameter listeners
+    // while attachments are being created, so none are built in the host call.
+    uiInitialized = true;
     resized();
-    // Creating an editor can happen inside the host's VST3 callback. Defer the
-    // first library/UI refresh until that callback has returned to the message
-    // loop, rather than synchronising controls during editor construction.
-    juce::MessageManager::callAsync ([safeThis]
-    {
-        if (auto* self = safeThis.getComponent(); self != nullptr)
-        {
-            self->processor.startLibraryInitialization();
-            self->refreshBrowser();
-            self->refreshPreset (self->processor.getCurrentPreset());
-            self->startTimerHz (2);
-        }
-    });
+    processor.startLibraryInitialization();
+    refreshBrowser();
+    refreshPreset (processor.getCurrentPreset());
+    startTimerHz (2);
+
 }
 
 M35VocalEngineEditor::~M35VocalEngineEditor()
@@ -1057,6 +1065,9 @@ void M35VocalEngineEditor::paint (juce::Graphics& g)
 
 void M35VocalEngineEditor::resized()
 {
+    // setSize() can be called by a VST3 host before deferred UI creation.
+    if (! uiInitialized) return;
+
     constexpr int designWidth = 1400;
     constexpr int designHeight = 900;
     // VST3 hosts can briefly report an empty rectangle while attaching a view.

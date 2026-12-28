@@ -111,6 +111,7 @@ private:
     m35::Preset preset;
     juce::String activeLibraryRoot;
     bool updating = false;
+    bool uiInitialized = false;
     std::unique_ptr<juce::FileChooser> fileChooser;
 
     juce::Rectangle<int> browserBounds;
@@ -133,6 +134,7 @@ private:
     // Always returns from the current button callback before running the UI
     // operation. This is important for preset loads that notify the host.
     void runOnMessageThread (UiOperation operation);
+    void initializeUI();
     void refreshBrowser();
     void refreshPreset (const m35::Preset&);
     bool syncPresetFromEditor();
