@@ -233,11 +233,10 @@ void testKontaktNka (const fs::path& temporary)
     require (entries.size() == 3, "Kontakt scan control is excluded from the preset list");
     for (const auto& entry : entries)
     {
-        // Scanning stores only a filename/path row. Even Kontakt metadata is
-        // parsed only after this individual preset is explicitly selected.
-        require (entry.metadataOnly && entry.preset.samples.empty()
-                 && ! entry.preset.from_kontakt_nka,
-                 "Library scan does not parse unselected Kontakt presets");
+        // Indexing must stay lightweight: Kontakt fallback discovery is deferred
+        // until the selected preset is loaded, not performed for every entry.
+        require (entry.preset.from_kontakt_nka && entry.preset.samples.empty(),
+                 "Kontakt scan defers fallback sample discovery");
 
         const auto loaded = library.loadPreset (entry.path);
         require (loaded.from_kontakt_nka && loaded.samples.size() == 1,
@@ -346,23 +345,22 @@ void testDemoAssets (const fs::path& temporary)
     require (library.addRoot (M35_SOURCE_DIR), "Open bundled library");
     const auto entries = library.entries();
     require (entries.size() >= 703, "Bundled converted presets are discovered");
-    require (std::all_of (entries.begin(), entries.end(), [] (const m35::LibraryEntry& entry)
+    const auto approximateCount = std::count_if (entries.begin(), entries.end(), [] (const m35::LibraryEntry& entry)
     {
-        return entry.metadataOnly && entry.preset.samples.empty();
-    }), "Browser scan stores paths only without parsing preset contents");
+        return entry.preset.description.find ("Approximate M35 conversion") != std::string::npos;
+    });
+    require (approximateCount >= 703, "Converted presets are explicitly marked as approximations");
     require (std::none_of (entries.begin(), entries.end(), [] (const m35::LibraryEntry& entry)
     {
         return entry.preset.name == "--- SCAN ---";
     }), "EXHALE scan control is not exposed as a playable preset");
-
-    // Loading one row parses only that selected file and exposes its complete data.
-    const auto selected = library.loadPreset (entries.front().path);
-    require (selected.description.find ("Approximate M35 conversion") != std::string::npos,
-             "Selected converted preset contains its full metadata");
-    for (const auto& sample : selected.samples)
+    for (const auto& entry : entries)
     {
-        const auto path = library.resolveSample (selected, sample.file);
-        require (fs::is_regular_file (path), "Selected preset sample path: " + path.string());
+        for (const auto& sample : entry.preset.samples)
+        {
+            const auto path = library.resolveSample (entry.preset, sample.file);
+            require (fs::is_regular_file (path), "Bundled sample path: " + path.string());
+        }
     }
 #else
     (void) temporary;

@@ -529,26 +529,18 @@ void PresetLibrary::rescanAndStore (const std::vector<fs::path>& roots)
                 if (! seen.insert (key).second) continue;
                 try
                 {
-                    // Do not parse every NKA file while building the browser.
-                    // The list needs only its filename, folder category and
-                    // favorite state. The complete preset (parameters and sample
-                    // references) is parsed by loadPreset() after row selection.
-                    Preset preset;
-                    preset.name = path.stem().string();
-                    const auto relativeParent = path.parent_path().lexically_relative (scanRoot);
-                    preset.category = relativeParent.empty() || relativeParent == fs::path (".")
-                        ? "Custom" : relativeParent.begin()->string();
-                    preset.source_path = normalPath (path);
+                    auto preset = Preset::load (path);
                     preset.library_root = root;
-
-                    bool favorite = false;
+                    // Do not enumerate the potentially huge Kontakt Samples
+                    // directory while indexing every preset. loadPreset() performs
+                    // this resolution only for the preset the user actually opens.
+                    LibraryEntry entry { preset, normalPath (path), preset.favorite };
+                    std::lock_guard lock (mutex_);
+                    if (const auto favorite = favorites_.find (key); favorite != favorites_.end())
                     {
-                        std::lock_guard lock (mutex_);
-                        if (const auto savedFavorite = favorites_.find (key); savedFavorite != favorites_.end())
-                            favorite = savedFavorite->second;
+                        entry.favorite = favorite->second;
+                        entry.preset.favorite = favorite->second;
                     }
-                    preset.favorite = favorite;
-                    LibraryEntry entry { std::move (preset), normalPath (path), favorite, true };
                     categoryNames.insert (entry.preset.category);
                     found.push_back (std::move (entry));
                 }
@@ -602,10 +594,8 @@ std::vector<LibraryEntry> PresetLibrary::query (const std::string& search,
         if (favoritesOnly && ! entry.favorite) continue;
         if (! wantedCategory.empty() && wantedCategory != "all" && wantedCategory != "*"
             && lowerCase (entry.preset.category) != wantedCategory) continue;
-        const auto nameMatches = lowerCase (entry.preset.name).find (needle) != std::string::npos;
-        const auto descriptionMatches = ! entry.metadataOnly
-            && lowerCase (entry.preset.description).find (needle) != std::string::npos;
-        if (! needle.empty() && ! nameMatches && ! descriptionMatches) continue;
+        if (! needle.empty() && lowerCase (entry.preset.name).find (needle) == std::string::npos
+            && lowerCase (entry.preset.description).find (needle) == std::string::npos) continue;
         result.push_back (entry);
     }
     return result;
