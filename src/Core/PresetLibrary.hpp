@@ -21,9 +21,12 @@ namespace m35
 
 struct LibraryEntry
 {
+    // Browser rows are path-only snapshots. The full Preset is parsed only
+    // after the user selects this row.
     Preset preset;
     std::filesystem::path path;
     bool favorite = false;
+    bool metadataOnly = false;
 };
 
 class PresetLibrary final
