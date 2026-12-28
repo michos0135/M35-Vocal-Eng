@@ -52,6 +52,7 @@ public:
     // Changes whenever a rescan publishes a new snapshot. The editor uses this
     // to refresh its list after asynchronous disk work completes.
     std::uint64_t getRevision() const;
+    bool isScanning() const { return scanning_.load(); }
     bool addRoot (const std::filesystem::path& root, bool persist = true);
     bool removeRoot (const std::filesystem::path& root, bool persist = true);
     void rescan();
@@ -90,6 +91,7 @@ private:
     std::vector<std::filesystem::path> roots_;
     std::vector<LibraryEntry> entries_;
     std::uint64_t revision_ = 0;
+    std::atomic<bool> scanning_ { false };
     std::map<std::string, bool> favorites_;
     std::string lastError_;
     std::set<std::string> categories_ { "Custom" };
