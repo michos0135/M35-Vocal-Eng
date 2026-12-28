@@ -47,7 +47,9 @@ std::shared_ptr<m35::SampleData> readAudioFile (const std::filesystem::path& pat
 } // namespace
 
 M35VocalEngineProcessor::M35VocalEngineProcessor()
-    : apvts (*this, nullptr, "M35_PARAMETERS", createParameterLayout())
+    : juce::AudioProcessor (BusesProperties()
+          .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
+      apvts (*this, nullptr, "M35_PARAMETERS", createParameterLayout())
 {
     try
     {
