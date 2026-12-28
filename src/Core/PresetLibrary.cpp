@@ -487,11 +487,9 @@ void PresetLibrary::rescanAndStore (const std::vector<fs::path>& roots)
         const auto scanRoot = fs::is_directory (root / "Presets") ? root / "Presets" : root;
         std::error_code error;
         if (! fs::is_directory (scanRoot, error)) continue;
-        // Kontakt EXHALE presets all choose from the same Samples folder.
-        // Enumerate that folder once per library root, not once per preset.
-        std::vector<fs::path> kontaktSampleFiles;
-        bool kontaktSamplesScanned = false;
-
+        // Keep library indexing focused on preset metadata. Kontakt sample
+        // discovery is deferred until an individual preset is loaded, so a
+        // large Samples tree cannot stall the initial browser population.
         const auto presetsRoot = root / "Presets";
         std::error_code categoryError;
         if (fs::is_directory (presetsRoot, categoryError))
@@ -530,29 +528,9 @@ void PresetLibrary::rescanAndStore (const std::vector<fs::path>& roots)
                 {
                     auto preset = Preset::load (path);
                     preset.library_root = root;
-                    if (preset.from_kontakt_nka && preset.samples.empty() && ! kontaktSamplesScanned)
-                    {
-                        kontaktSamplesScanned = true;
-                        const auto samplesRoot = root / "Samples";
-                        std::error_code samplesError;
-                        if (fs::is_directory (samplesRoot, samplesError))
-                        {
-                            for (fs::recursive_directory_iterator sampleIt (
-                                     samplesRoot, fs::directory_options::skip_permission_denied, samplesError), sampleEnd;
-                                 sampleIt != sampleEnd && ! samplesError; sampleIt.increment (samplesError))
-                            {
-                                if (sampleIt->is_regular_file() && hasAudioExtension (sampleIt->path()))
-                                    kontaktSampleFiles.push_back (sampleIt->path());
-                            }
-                        }
-                        std::sort (kontaktSampleFiles.begin(), kontaktSampleFiles.end(),
-                                   [] (const fs::path& a, const fs::path& b)
-                                   {
-                                       return a.generic_string() < b.generic_string();
-                                   });
-                    }
-                    applyKontaktSamples (preset, root,
-                                         preset.from_kontakt_nka ? &kontaktSampleFiles : nullptr);
+                    // Do not enumerate the potentially huge Kontakt Samples
+                    // directory while indexing every preset. loadPreset() performs
+                    // this resolution only for the preset the user actually opens.
                     LibraryEntry entry { preset, normalPath (path), preset.favorite };
                     std::lock_guard lock (mutex_);
                     if (const auto favorite = favorites_.find (key); favorite != favorites_.end())
