@@ -664,23 +664,30 @@ void PresetLibrary::applyKontaktSamples (Preset& preset, const fs::path& request
     const std::vector<fs::path>* files = cachedFiles;
     if (files == nullptr)
     {
+        // Kontakt fallback discovery must have a strict work budget. Some
+        // EXHALE libraries contain tens of thousands of files; walking and
+        // sorting the entire Samples tree during first preset load can starve
+        // a small DAW machine even though the scan runs off the UI thread.
+        constexpr std::size_t maximumVisitedEntries = 4096;
         std::error_code error;
         if (fs::is_directory (samplesRoot, error))
         {
+            std::size_t visited = 0;
             for (fs::recursive_directory_iterator it (samplesRoot,
                                                      fs::directory_options::skip_permission_denied,
                                                      error), end;
-                 it != end && ! error; it.increment (error))
+                 it != end && ! error && visited < maximumVisitedEntries;
+                 it.increment (error), ++visited)
             {
-                if (it->is_regular_file() && hasAudioExtension (it->path()))
+                std::error_code typeError;
+                if (it->is_regular_file (typeError) && ! typeError
+                    && hasAudioExtension (it->path()))
+                {
                     discoveredFiles.push_back (it->path());
+                    break; // One fallback layer is enough for a Kontakt demo preset.
+                }
             }
         }
-        std::sort (discoveredFiles.begin(), discoveredFiles.end(),
-                   [] (const fs::path& a, const fs::path& b)
-                   {
-                       return a.generic_string() < b.generic_string();
-                   });
         files = &discoveredFiles;
     }
     if (files->empty())
