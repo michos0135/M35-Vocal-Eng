@@ -148,7 +148,7 @@ void testLibrary (const fs::path& temporary)
     const auto selectedPreset = library.loadPreset (indexedEntry.path);
     require (library.resolveSample (selectedPreset, "Samples/Vocal/test.wav")
              == fs::weakly_canonical (root / "Samples" / "Vocal" / "test.wav"), "Relative sample resolution");
-    library.setFavorite (root / "Presets" / "Ambient" / "Test.nka", true);
+    library.setFavorite (indexedEntry.path, true);
     require (library.query ("", "", true).size() == 1, "Favorite filter");
 
     const auto imported = library.importFile (root / "Presets" / "Ambient" / "Test.nka", root, "Custom");
