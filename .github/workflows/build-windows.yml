@@ -10,6 +10,11 @@ on:
 permissions:
   contents: write
 
+# Avoid multiple Windows/ JUCE builds competing for runner resources.
+concurrency:
+  group: m35-vocal-engine-windows-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   build-windows:
     name: Compile VST3 and run tests
