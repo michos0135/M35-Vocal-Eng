@@ -470,6 +470,13 @@ void PresetLibrary::rescan()
 
 void PresetLibrary::rescanAndStore (const std::vector<fs::path>& roots)
 {
+    scanning_ = true;
+    struct ScanFlagReset
+    {
+        std::atomic<bool>& flag;
+        ~ScanFlagReset() { flag = false; }
+    } scanFlagReset { scanning_ };
+
     std::vector<LibraryEntry> found;
     std::vector<std::string> errors;
     std::set<std::string> seen;
