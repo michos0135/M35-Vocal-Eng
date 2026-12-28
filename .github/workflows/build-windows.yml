@@ -68,11 +68,13 @@ jobs:
           if ($null -eq $pluginval) {
             throw "pluginval.exe was not found in the downloaded package"
           }
+          New-Item -ItemType Directory -Force "pluginval-results" | Out-Null
           $binary = "build-windows/M35VocalEngine_artefacts/Release/VST3/M35 Vocal Engine.vst3"
-          & $pluginval.FullName validate --strictness-level 5 --timeout-ms 30000 --output-dir "pluginval-results" $binary
-          $exitCode = $LASTEXITCODE
-          if ($exitCode -ne 0) {
-            throw "pluginval validation failed with exit code $exitCode"
+          $arguments = 'validate --strictness-level 5 --timeout-ms 30000 --output-dir "pluginval-results" "' + $binary + '"'
+          $process = Start-Process -FilePath $pluginval.FullName -ArgumentList $arguments -NoNewWindow -Wait -PassThru
+          Write-Host "pluginval process exit code: $($process.ExitCode)"
+          if ($process.ExitCode -ne 0) {
+            throw "pluginval validation failed with exit code $($process.ExitCode)"
           }
 
       - name: Upload build log
