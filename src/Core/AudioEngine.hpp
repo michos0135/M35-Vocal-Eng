@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <memory>
+#include <mutex>
 #include <vector>
 
 namespace m35
@@ -82,6 +83,12 @@ public:
     std::vector<float> getPeaks (int numberOfPeaks) const;
 
 private:
+    // Ownership stays on non-real-time threads; audio observes raw pointers
+    // protected by the hazard pointer maintained in Impl.
+    mutable std::mutex runtimeOwnerMutex_;
+    std::shared_ptr<const Runtime> currentRuntimeOwner_;
+    std::vector<std::shared_ptr<const Runtime>> retiredRuntimeOwners_;
+
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

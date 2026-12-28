@@ -431,7 +431,7 @@ struct Voice final
         bool active = false;
     };
 
-    std::shared_ptr<const SampleData> sample;
+    const SampleData* sample = nullptr;
     int sampleIndex = 0;
     std::uint64_t creationOrder = 0;
     int note = 60;
@@ -722,12 +722,45 @@ struct AudioEngine::Impl final
     int maxBlockSize = 512;
     double tempo = 120.0;
     EngineParameters parameters;
-    std::atomic<std::shared_ptr<const Runtime>> runtime { std::shared_ptr<const Runtime> {} };
+    // Audio-thread code never touches shared_ptr reference counts.
+    std::atomic<const Runtime*> publishedRuntime { nullptr };
+    std::atomic<const Runtime*> audioRuntimeHazard { nullptr };
+    const Runtime* activeRuntime = nullptr; // audio-thread only
     std::atomic<int> selectedSample { -1 };
     std::atomic<int> activeVoiceCount { 0 };
     std::uint64_t nextCreationOrder = 1;
     std::array<Voice, maxVoices> voices {};
     EffectsState effects;
+
+    void publishRuntime (const Runtime* next) noexcept
+    {
+        publishedRuntime.store (next, std::memory_order_seq_cst);
+    }
+
+    void synchronizeRuntime() noexcept
+    {
+        const Runtime* next = nullptr;
+        do
+        {
+            next = publishedRuntime.load (std::memory_order_seq_cst);
+            audioRuntimeHazard.store (next, std::memory_order_seq_cst);
+        }
+        while (next != publishedRuntime.load (std::memory_order_seq_cst));
+
+        if (next == activeRuntime) return;
+
+        // Clear every voice before acknowledging the new runtime. A voice's
+        // raw sample pointer always belongs to the currently active runtime.
+        for (auto& voice : voices)
+        {
+            voice.active = false;
+            voice.sample = nullptr;
+            voice.grains = {};
+            voice.rightValue = 0.0f;
+        }
+        activeVoiceCount.store (0, std::memory_order_relaxed);
+        activeRuntime = next;
+    }
 
     void prepare (double newSampleRate, int newMaxBlockSize)
     {
@@ -753,7 +786,7 @@ struct AudioEngine::Impl final
         note = std::clamp (note, 0, 127);
         velocity = clamp (velocity, 0.0f, 1.0f);
         if (velocity <= 0.0f) { noteOff (note); return; }
-        const auto currentRuntime = runtime.load();
+        const auto* currentRuntime = activeRuntime;
         if (currentRuntime == nullptr || currentRuntime->samples.empty()) return;
         auto p = parameters;
         const auto selectedOverride = selectedSample.load();
@@ -815,7 +848,7 @@ struct AudioEngine::Impl final
         }
 
         if (sampleIndex < 0 || sampleIndex >= static_cast<int> (currentRuntime->samples.size())) return;
-        const auto sample = currentRuntime->samples[static_cast<std::size_t> (sampleIndex)];
+        const auto* sample = currentRuntime->samples[static_cast<std::size_t> (sampleIndex)].get();
         if (sample == nullptr || ! sample->valid()) return;
         SampleSpec spec;
         if (sampleIndex < static_cast<int> (currentRuntime->preset.samples.size())) spec = currentRuntime->preset.samples[static_cast<std::size_t> (sampleIndex)];
@@ -938,9 +971,8 @@ struct AudioEngine::Impl final
         activeVoiceCount = active;
     }
 
-    std::vector<float> getPeaks (int numberOfPeaks) const
+    std::vector<float> getPeaks (const Runtime* currentRuntime, int numberOfPeaks) const
     {
-        const auto currentRuntime = runtime.load();
         if (currentRuntime == nullptr || currentRuntime->samples.empty()) return {};
         const auto selected = selectedSample.load() >= 0 ? selectedSample.load() : 0;
         const auto index = std::clamp (selected, 0, static_cast<int> (currentRuntime->samples.size()) - 1);
@@ -972,15 +1004,50 @@ AudioEngine::AudioEngine() : impl_ (std::make_unique<Impl>()) {}
 AudioEngine::~AudioEngine() = default;
 
 void AudioEngine::prepare (double sampleRate, int maxBlockSize) { impl_->prepare (sampleRate, maxBlockSize); }
-void AudioEngine::setRuntime (std::shared_ptr<const Runtime> runtime) { impl_->runtime.store (std::move (runtime)); }
+void AudioEngine::setRuntime (std::shared_ptr<const Runtime> runtime)
+{
+    std::lock_guard lock (runtimeOwnerMutex_);
+    if (currentRuntimeOwner_)
+        retiredRuntimeOwners_.push_back (std::move (currentRuntimeOwner_));
+    currentRuntimeOwner_ = std::move (runtime);
+    impl_->publishRuntime (currentRuntimeOwner_.get());
+
+    // Only the loader/control thread reclaims retired sample buffers, and only
+    // after the audio thread has acknowledged a different runtime.
+    const auto* hazard = impl_->audioRuntimeHazard.load (std::memory_order_seq_cst);
+    const auto* published = impl_->publishedRuntime.load (std::memory_order_seq_cst);
+    retiredRuntimeOwners_.erase (
+        std::remove_if (retiredRuntimeOwners_.begin(), retiredRuntimeOwners_.end(),
+                        [hazard, published] (const std::shared_ptr<const Runtime>& retired)
+                        {
+                            return retired.get() != hazard && retired.get() != published;
+                        }),
+        retiredRuntimeOwners_.end());
+}
 void AudioEngine::setParameters (const EngineParameters& parameters) { impl_->setParameters (parameters); }
 void AudioEngine::setSelectedSample (int index) { impl_->selectedSample = index; }
 void AudioEngine::setTempo (double beatsPerMinute) { impl_->tempo = beatsPerMinute > 0.0 ? beatsPerMinute : 120.0; }
-void AudioEngine::noteOn (int note, float velocity) { impl_->noteOn (note, velocity); }
+void AudioEngine::noteOn (int note, float velocity)
+{
+    impl_->synchronizeRuntime();
+    impl_->noteOn (note, velocity);
+}
 void AudioEngine::noteOff (int note) { impl_->noteOff (note); }
 void AudioEngine::allNotesOff() { impl_->allNotesOff(); }
-void AudioEngine::process (float* const* outputs, int numOutputs, int numSamples) { impl_->process (outputs, numOutputs, numSamples); }
+void AudioEngine::process (float* const* outputs, int numOutputs, int numSamples)
+{
+    impl_->synchronizeRuntime();
+    impl_->process (outputs, numOutputs, numSamples);
+}
 int AudioEngine::activeVoices() const { return impl_->activeVoiceCount.load(); }
-std::vector<float> AudioEngine::getPeaks (int numberOfPeaks) const { return impl_->getPeaks (numberOfPeaks); }
+std::vector<float> AudioEngine::getPeaks (int numberOfPeaks) const
+{
+    std::shared_ptr<const Runtime> snapshot;
+    {
+        std::lock_guard lock (runtimeOwnerMutex_);
+        snapshot = currentRuntimeOwner_;
+    }
+    return impl_->getPeaks (snapshot.get(), numberOfPeaks);
+}
 
 } // namespace m35

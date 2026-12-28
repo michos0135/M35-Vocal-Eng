@@ -2,6 +2,7 @@
 #include "Core/PresetLibrary.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
@@ -13,6 +14,7 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -526,6 +528,53 @@ void testAudio()
         const auto output = render (engine, 512);
         require (std::any_of (output.begin(), output.end(), [] (float x) { return x != 0.0f; }),
                  "Granular time-stretch produces audio");
+    }
+    {
+        // Retired buffers must survive until audio acknowledges the new runtime,
+        // then be reclaimed by the non-real-time control thread.
+        std::atomic<bool> destroyed { false };
+        std::atomic<bool> wrongThread { false };
+        const auto ownerThread = std::this_thread::get_id();
+        m35::AudioEngine engine;
+        engine.prepare (44100.0, 512);
+
+        auto oldRuntime = makeRuntime();
+        auto seed = makeSample();
+        auto* tracked = new m35::SampleData (*seed);
+        seed.reset();
+        oldRuntime->samples.front() = std::shared_ptr<const m35::SampleData>(
+            tracked, [&] (const m35::SampleData* sample)
+            {
+                wrongThread.store (std::this_thread::get_id() != ownerThread);
+                destroyed.store (true);
+                delete sample;
+            });
+
+        engine.setRuntime (oldRuntime);
+        oldRuntime.reset();
+        engine.setParameters (makeParameters());
+        engine.noteOn (60, 1.0f);
+        render (engine, 64);
+        require (engine.activeVoices() > 0, "Initial runtime starts a voice");
+
+        auto nextRuntime = makeRuntime();
+        engine.setRuntime (nextRuntime);
+        nextRuntime.reset();
+        require (! destroyed.load(), "Old buffer stays alive until the audio thread acknowledges the swap");
+
+        render (engine, 64);
+        require (engine.activeVoices() == 0, "Swapping runtime clears voices");
+
+        auto finalRuntime = makeRuntime();
+        engine.setRuntime (finalRuntime);
+        finalRuntime.reset();
+        require (destroyed.load(), "Old buffer is reclaimed after audio acknowledgement");
+        require (! wrongThread.load(), "Old buffer is not destroyed on audio thread");
+
+        engine.noteOn (60, 1.0f);
+        const auto output = render (engine, 128);
+        require (std::any_of (output.begin(), output.end(), [] (float value) { return value != 0.0f; }),
+                 "New runtime plays after the swap");
     }
 }
 
