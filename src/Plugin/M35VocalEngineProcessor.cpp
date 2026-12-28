@@ -24,19 +24,21 @@ std::shared_ptr<m35::SampleData> readAudioFile (const std::filesystem::path& pat
     std::unique_ptr<juce::AudioFormatReader> reader (manager.createReaderFor (toJuceFile (path)));
     if (reader == nullptr) throw std::runtime_error ("Unsupported or damaged audio file");
     if (reader->numChannels <= 0 || reader->lengthInSamples <= 0) throw std::runtime_error ("Audio file has no frames");
-    // A defensive cap prevents a corrupt header from requesting an enormous
-    // allocation. It is about 7.5 minutes of stereo 44.1 kHz audio.
-    constexpr juce::int64 maximumFrames = 20000000;
-    if (reader->lengthInSamples > maximumFrames || reader->numChannels > 8)
-        throw std::runtime_error ("Audio file exceeds the safe loading limit");
+    // Keep one preset from allocating hundreds of megabytes or spending
+    // minutes decoding a long ambience file on a low-memory DAW computer.
+    // Long files are safely truncated for the instrument's one-shot/sample use.
+    constexpr juce::int64 maximumFrames = 6000000; // about 136 seconds at 44.1 kHz
+    if (reader->numChannels > 8)
+        throw std::runtime_error ("Audio file has too many channels");
+    const auto framesToRead = std::min (reader->lengthInSamples, maximumFrames);
 
     auto result = std::make_shared<m35::SampleData>();
     result->sampleRate = reader->sampleRate;
     result->channels = std::min (2u, reader->numChannels);
-    result->left.resize (static_cast<std::size_t> (reader->lengthInSamples));
+    result->left.resize (static_cast<std::size_t> (framesToRead));
     if (result->channels == 2) result->right.resize (result->left.size());
     float* destinations[2] = { result->left.data(), result->right.empty() ? nullptr : result->right.data() };
-    if (! reader->read (destinations, result->channels, 0, reader->lengthInSamples))
+    if (! reader->read (destinations, result->channels, 0, framesToRead))
         throw std::runtime_error ("Audio decoding failed");
     result->peaks = m35::computeWaveformPeaks (*result, 1024);
     return result;
