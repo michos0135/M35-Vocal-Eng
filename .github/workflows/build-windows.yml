@@ -1,0 +1,230 @@
+name: Build M35 Vocal Engine - Windows
+
+on:
+  push:
+    branches:
+      - arena/c3ffd8c9-m35-vocal-eng
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+# Avoid multiple Windows/ JUCE builds competing for runner resources.
+concurrency:
+  group: m35-vocal-engine-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    name: Compile VST3 and run tests
+    runs-on: windows-2022
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Configure CMake
+        shell: pwsh
+        run: |
+          cmake -S . -B build-windows -G "Visual Studio 17 2022" -A x64 -DM35_BUILD_PLUGIN=ON -DM35_BUILD_TESTS=ON
+
+      - name: Build Release
+        shell: pwsh
+        run: |
+          $log = "build-windows/build.log"
+          cmake --build build-windows --config Release --parallel 2 > $log 2>&1
+          $exitCode = $LASTEXITCODE
+          Get-Content $log
+          if ($exitCode -ne 0) {
+            $lines = Get-Content $log
+            $errorLines = $lines | Where-Object { $_ -match 'error|fatal|C[0-9]{4}|FAILED' }
+            if ($errorLines) {
+              $errorLines | ForEach-Object {
+                $message = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+                Write-Host "::error::$message"
+              }
+            } else {
+              $lines | Select-Object -Last 80 | ForEach-Object {
+                $message = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+                Write-Host "::error::$message"
+              }
+            }
+            exit $exitCode
+          }
+
+      - name: Validate VST3 bundle
+        shell: pwsh
+        run: |
+          $binary = "build-windows/M35VocalEngine_artefacts/Release/VST3/M35 Vocal Engine.vst3/Contents/x86_64-win/M35 Vocal Engine.vst3"
+          if (-not (Test-Path $binary -PathType Leaf)) {
+            throw "The x86_64-win VST3 binary is missing from the bundle"
+          }
+          Get-Item $binary | Select-Object FullName, Length
+
+      - name: Validate VST3 host compatibility with pluginval
+        shell: pwsh
+        run: |
+          $pluginvalZip = "pluginval_Windows.zip"
+          Invoke-WebRequest -Uri "https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_Windows.zip" -OutFile $pluginvalZip
+          Expand-Archive -LiteralPath $pluginvalZip -DestinationPath "pluginval" -Force
+          $pluginval = Get-ChildItem -Path "pluginval" -Filter "pluginval.exe" -Recurse | Select-Object -First 1
+          if ($null -eq $pluginval) {
+            throw "pluginval.exe was not found in the downloaded package"
+          }
+          New-Item -ItemType Directory -Force "pluginval-results" | Out-Null
+          # Exercise the same 703-preset library shipped with the plugin.
+          # Repeat cold scans, editor creation and host-state tests to catch
+          # timing-sensitive startup hangs that a single run can miss.
+          $env:M35_LIBRARY_ROOT = (Get-Location).Path
+          $binary = "build-windows/M35VocalEngine_artefacts/Release/VST3/M35 Vocal Engine.vst3"
+          for ($attempt = 1; $attempt -le 5; $attempt++) {
+            Write-Host "pluginval cold/editor stress pass $attempt of 5"
+            $arguments = '--strictness-level 5 --timeout-ms 30000 --output-dir "pluginval-results" --validate "' + $binary + '"'
+            $stdout = Join-Path "pluginval-results" "pluginval.stdout.$attempt.log"
+            $stderr = Join-Path "pluginval-results" "pluginval.stderr.$attempt.log"
+            $process = Start-Process -FilePath $pluginval.FullName -ArgumentList $arguments -NoNewWindow -Wait -PassThru -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            if (Test-Path $stdout) { Get-Content $stdout }
+            if (Test-Path $stderr) { Get-Content $stderr }
+            Write-Host "pluginval pass $attempt exit code: $($process.ExitCode)"
+            if ($process.ExitCode -ne 0) {
+              throw "pluginval validation failed on stress pass $attempt with exit code $($process.ExitCode)"
+            }
+          }
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: M35-Vocal-Engine-Build-Log-${{ github.run_number }}
+          path: |
+            build-windows/build.log
+            build-windows/inno-setup-install.log
+            build-windows/installer.log
+            pluginval-results/
+          if-no-files-found: warn
+
+      - name: Run core tests
+        shell: pwsh
+        run: ctest --test-dir build-windows -C Release --output-on-failure
+
+      - name: Install Inno Setup in the CI runner
+        shell: pwsh
+        run: |
+          $log = "build-windows/inno-setup-install.log"
+          $exitCode = 1
+          if (Get-Command choco -ErrorAction SilentlyContinue) {
+            choco install innosetup --yes --no-progress --limit-output > $log 2>&1
+            $exitCode = $LASTEXITCODE
+          }
+          if ($exitCode -ne 0 -and (Get-Command winget -ErrorAction SilentlyContinue)) {
+            winget install --id JRSoftware.InnoSetup --exact --source winget --accept-package-agreements --accept-source-agreements >> $log 2>&1
+            $exitCode = $LASTEXITCODE
+          }
+          Get-Content $log
+          if ($exitCode -ne 0) {
+            Get-Content $log | Select-Object -Last 80 | ForEach-Object {
+              $message = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              Write-Host "::error::$message"
+            }
+            exit $exitCode
+          }
+
+      - name: Build Windows installer
+        shell: pwsh
+        run: |
+          $log = "build-windows/installer.log"
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            $iscc = "${env:ProgramFiles}\Inno Setup 6\ISCC.exe"
+          }
+          if (-not (Test-Path $iscc)) {
+            throw "Inno Setup ISCC.exe was not found after installation"
+          }
+          $outputDir = Join-Path (Get-Location) "dist"
+          & $iscc "/O$outputDir" installer\Windows\M35VocalEngine.iss > $log 2>&1
+          $exitCode = $LASTEXITCODE
+          Get-Content $log
+          if ($exitCode -ne 0) {
+            Get-Content $log | Select-Object -Last 80 | ForEach-Object {
+              $message = $_.Replace('%', '%25').Replace("`r", '%0D').Replace("`n", '%0A')
+              Write-Host "::error::$message"
+            }
+            exit $exitCode
+          }
+
+      - name: Upload Windows plugin, installer and libraries
+        uses: actions/upload-artifact@v4
+        with:
+          name: M35-Vocal-Engine-Windows-${{ github.run_number }}
+          if-no-files-found: error
+          path: |
+            build-windows/M35VocalEngine_artefacts/Release/VST3/
+            dist/M35-Vocal-Engine-Setup-Win64.exe
+            Presets/
+            Samples/
+            docs/
+            README.md
+            THIRD_PARTY.md
+
+      - name: Package Windows release
+        shell: pwsh
+        run: |
+          $stage = "release-package"
+          if (Test-Path $stage) {
+            Remove-Item $stage -Recurse -Force
+          }
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item "build-windows/M35VocalEngine_artefacts/Release/VST3/M35 Vocal Engine.vst3" -Destination $stage -Recurse
+          Copy-Item "dist/M35-Vocal-Engine-Setup-Win64.exe" -Destination $stage
+          Copy-Item "Presets" -Destination $stage -Recurse
+          Copy-Item "Samples" -Destination $stage -Recurse
+          Copy-Item "docs" -Destination $stage -Recurse
+          Copy-Item "README.md", "THIRD_PARTY.md" -Destination $stage
+          $requiredFiles = @(
+            (Join-Path $stage "M35 Vocal Engine.vst3/Contents/x86_64-win/M35 Vocal Engine.vst3"),
+            (Join-Path $stage "M35-Vocal-Engine-Setup-Win64.exe")
+          )
+          foreach ($file in $requiredFiles) {
+            if (-not (Test-Path $file -PathType Leaf)) {
+              throw "Required release file is missing: $file"
+            }
+          }
+          Compress-Archive -Path (Join-Path $stage "*") -DestinationPath "M35-Vocal-Engine-Windows.zip" -Force
+
+      - name: Publish Windows release assets
+        if: github.event_name != 'pull_request'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: v1.0.3
+          SOURCE_SHA: ${{ github.sha }}
+        run: |
+          $releaseArgs = @("release", "view", $env:RELEASE_TAG, "--repo", $env:GH_REPO, "--json", "id")
+          & gh @releaseArgs 2>$null
+          $exitCode = $LASTEXITCODE
+          if ($exitCode -ne 0) {
+            $createArgs = @(
+              "release", "create", $env:RELEASE_TAG,
+              "--repo", $env:GH_REPO,
+              "--target", $env:SOURCE_SHA,
+              "--title", "M35 Vocal Engine 1.0.3 - Windows",
+              "--notes", "Windows 10/11 build with non-blocking library button operations, the VST3, installer, presets, samples and documentation."
+            )
+            & gh @createArgs
+            $exitCode = $LASTEXITCODE
+          }
+          if ($exitCode -ne 0) {
+            exit $exitCode
+          }
+          $uploadArgs = @(
+            "release", "upload", $env:RELEASE_TAG,
+            "M35-Vocal-Engine-Windows.zip",
+            "dist/M35-Vocal-Engine-Setup-Win64.exe",
+            "--repo", $env:GH_REPO,
+            "--clobber"
+          )
+          & gh @uploadArgs
+          exit $LASTEXITCODE

@@ -1,0 +1,25 @@
+# CMake and platform build trees
+build/
+build-*/
+cmake-build-*/
+_deps/
+.vs/
+.vscode/
+.xcode/
+
+# Package output
+dist/
+*.exe
+*.msi
+*.tmp
+
+# User library settings and editor files
+.m35_vocal_engine/
+*.user
+*.suo
+.DS_Store
+Thumbs.db
+
+# Python
+__pycache__/
+*.pyc
