@@ -33,8 +33,13 @@ struct LibraryEntry
 class PresetLibrary final
 {
 public:
-    explicit PresetLibrary (std::filesystem::path settingsFile = {}, bool asynchronous = false);
+    explicit PresetLibrary (std::filesystem::path settingsFile = {}, bool asynchronous = false,
+                            bool deferInitialization = false);
     ~PresetLibrary();
+
+    // Performs settings and root discovery on the library worker. Plugin
+    // instances defer this until after the host has completed construction.
+    void initialize (const std::filesystem::path& preferredRoot = {});
 
     // Plugin instances use asynchronous rescans so disk I/O never blocks the
     // host scanner or the editor message thread. Core users keep synchronous
@@ -104,6 +109,7 @@ private:
     mutable std::map<std::string, std::vector<std::filesystem::path>> sampleFilesCache_;
 
     std::atomic<bool> asyncRescan_ { false };
+    std::atomic<bool> initializationStarted_ { false };
     std::thread rescanThread_;
     std::mutex rescanMutex_;
     std::condition_variable rescanCondition_;

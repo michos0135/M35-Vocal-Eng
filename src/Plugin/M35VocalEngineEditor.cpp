@@ -631,6 +631,7 @@ M35VocalEngineEditor::M35VocalEngineEditor (M35VocalEngineProcessor& processorTo
     {
         if (auto* self = safeThis.getComponent(); self != nullptr)
         {
+            self->processor.startLibraryInitialization();
             self->refreshBrowser();
             self->refreshPreset (self->processor.getCurrentPreset());
             self->startTimerHz (2);

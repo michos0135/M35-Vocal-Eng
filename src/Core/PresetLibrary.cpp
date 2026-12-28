@@ -186,31 +186,56 @@ fs::path PresetLibrary::defaultSettingsFile()
     return fs::current_path() / ".m35_vocal_engine" / "libraries.json";
 }
 
-PresetLibrary::PresetLibrary (fs::path settingsFile, bool asynchronous)
+PresetLibrary::PresetLibrary (fs::path settingsFile, bool asynchronous, bool deferInitialization)
     : settingsFile_ (std::move (settingsFile)), asyncRescan_ (asynchronous)
 {
     if (settingsFile_.empty()) settingsFile_ = defaultSettingsFile();
+
+    // VST3 hosts may construct plug-ins on their scan/initialization thread.
+    // Do not touch the filesystem or create worker threads until the editor or
+    // a restored preset explicitly requests library access.
+    if (deferInitialization) return;
+
+    initialize();
+    if (asyncRescan_.load()) enableAsyncRescan();
+}
+
+void PresetLibrary::initialize (const fs::path& preferredRoot)
+{
+    if (initializationStarted_.exchange (true))
+    {
+        if (! preferredRoot.empty()) addRoot (preferredRoot, false);
+        else rescan();
+        return;
+    }
+
     loadSettings();
 
     const auto addInitialRoot = [this] (const fs::path& requestedRoot)
     {
+        if (requestedRoot.empty()) return;
         auto root = normalPath (requestedRoot);
         std::error_code error;
         if (! fs::is_directory (root, error)) return;
         if (lowerCase (root.filename().string()) == "presets") root = root.parent_path();
-        if (std::find (roots_.begin(), roots_.end(), root) == roots_.end()) roots_.push_back (root);
+
+        std::lock_guard lock (mutex_);
+        if (std::find (roots_.begin(), roots_.end(), root) == roots_.end())
+            roots_.push_back (root);
     };
 
+    if (! preferredRoot.empty())
+        addInitialRoot (preferredRoot);
+
     const auto* environmentRoot = std::getenv ("M35_LIBRARY_ROOT");
-    if (environmentRoot != nullptr && *environmentRoot != '\0')
+    if (preferredRoot.empty() && environmentRoot != nullptr && *environmentRoot != '\0')
     {
         addInitialRoot (environmentRoot);
     }
-    else if (roots_.empty())
+    else if (preferredRoot.empty() && getRoots().empty())
     {
         // Open the source-tree library automatically when possible. The
-        // installer places the same assets in Program Files, which is the
-        // first-run location used by the Windows plugin.
+        // installer places the same assets in Program Files.
         const auto current = normalPath (fs::current_path());
         if (fs::is_directory (current / "Presets") && fs::is_directory (current / "Samples"))
             addInitialRoot (current);
@@ -229,10 +254,7 @@ PresetLibrary::PresetLibrary (fs::path settingsFile, bool asynchronous)
 #endif
     }
 
-    if (asyncRescan_.load())
-        enableAsyncRescan();
-    else
-        rescan();
+    rescan();
 }
 
 PresetLibrary::~PresetLibrary()
@@ -415,6 +437,9 @@ void PresetLibrary::loadSettings()
 {
     std::error_code error;
     if (! fs::is_regular_file (settingsFile_, error)) return;
+
+    std::vector<fs::path> loadedRoots;
+    std::map<std::string, bool> loadedFavorites;
     try
     {
         std::ifstream stream (settingsFile_, std::ios::binary);
@@ -426,19 +451,30 @@ void PresetLibrary::loadSettings()
             for (const auto& item : roots->asArray())
             {
                 const auto path = normalPath (item.asString());
-                if (fs::is_directory (path) && std::find (roots_.begin(), roots_.end(), path) == roots_.end())
-                    roots_.push_back (path);
+                if (fs::is_directory (path)
+                    && std::find (loadedRoots.begin(), loadedRoots.end(), path) == loadedRoots.end())
+                    loadedRoots.push_back (path);
             }
         }
         if (const auto* favorites = json.find ("favorites"))
         {
-            for (const auto& [path, value] : favorites->asObject()) favorites_[pathKey (path)] = value.asBool();
+            for (const auto& [path, value] : favorites->asObject())
+                loadedFavorites[pathKey (path)] = value.asBool();
         }
     }
     catch (const std::exception& errorValue)
     {
+        std::lock_guard lock (mutex_);
         lastError_ = "Cannot read library settings: " + std::string (errorValue.what());
+        return;
     }
+
+    std::lock_guard lock (mutex_);
+    for (const auto& root : loadedRoots)
+        if (std::find (roots_.begin(), roots_.end(), root) == roots_.end())
+            roots_.push_back (root);
+    for (const auto& [path, favorite] : loadedFavorites)
+        favorites_[path] = favorite;
 }
 
 void PresetLibrary::persistSettingsLocked() const

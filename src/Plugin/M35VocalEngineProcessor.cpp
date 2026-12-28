@@ -81,37 +81,20 @@ M35VocalEngineProcessor::M35VocalEngineProcessor()
           .withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       apvts (*this, nullptr, "M35_PARAMETERS", createParameterLayout())
 {
-    try
-    {
-        // Keep construction cheap for VST3 scanners. Library scanning and the
-        // first preset load are started later from prepareToPlay/createEditor.
-        loaderThread = std::thread (&M35VocalEngineProcessor::loaderLoop, this);
-    }
-    catch (...)
-    {
-        {
-            std::lock_guard lock (loaderMutex);
-            loaderStopping = true;
-        }
-        loaderCondition.notify_all();
-        if (loaderThread.joinable()) loaderThread.join();
-        library.shutdown();
-        throw;
-    }
+    // Keep VST3 construction free of disk access and worker-thread startup.
+    // The library and sample loader start only when actually needed.
 }
 
 void M35VocalEngineProcessor::startLibraryInitialization()
 {
     if (libraryInitializationStarted.exchange (true)) return;
 
-    // prepareToPlay may run on the host's audio thread. Queue all path checks,
-    // settings writes, and directory enumeration on PresetLibrary's worker.
+    // The editor calls this after the host's createEditor callback has returned.
+    // All settings reads, path checks and directory enumeration stay on the
+    // library worker, never on FL Studio's plug-in construction thread.
+    library.enableAsyncRescan();
     const auto root = getCurrentPreset().library_root;
-    library.runAsync ([this, root]
-    {
-        if (root.empty() || ! library.addRoot (root, false))
-            library.rescan();
-    });
+    library.runAsync ([this, root] { library.initialize (root); });
 
     // AsyncUpdater is thread-safe and transfers initial preset application to
     // JUCE's message thread. If the scan is still running, handleAsyncUpdate
@@ -385,7 +368,6 @@ void M35VocalEngineProcessor::processBlock (juce::AudioBuffer<float>& buffer, ju
 
 juce::AudioProcessorEditor* M35VocalEngineProcessor::createEditor()
 {
-    startLibraryInitialization();
     return new M35VocalEngineEditor (*this);
 }
 
@@ -614,10 +596,22 @@ void M35VocalEngineProcessor::requestRuntime (const m35::Preset& preset)
     request.generation = loadGeneration.fetch_add (1) + 1;
     request.preset = preset;
     // Path resolution can query the filesystem. Keep it off the message
-    // thread; loaderLoop resolves and decodes everything on its worker.
+    // thread; start the worker only when a preset actually needs decoding.
     {
         std::lock_guard lock (loaderMutex);
         if (loaderStopping) return;
+        if (! loaderThread.joinable())
+        {
+            try
+            {
+                loaderThread = std::thread (&M35VocalEngineProcessor::loaderLoop, this);
+            }
+            catch (...)
+            {
+                setError ("Could not start the sample loader thread");
+                return;
+            }
+        }
         // A new selection supersedes queued presets that have not started.
         loadQueue.clear();
         loadQueue.push_back (std::move (request));
@@ -815,7 +809,10 @@ void M35VocalEngineProcessor::setStateInformation (const void* data, int sizeInB
             preset.library_root = std::filesystem::path (state->getStringAttribute ("libraryRoot").toStdString());
             const auto root = state->getStringAttribute ("libraryRoot");
             if (root.isNotEmpty() && libraryInitializationStarted.load())
-                library.addRoot (std::filesystem::path (root.toStdString()), false);
+            {
+                const auto rootPath = std::filesystem::path (root.toStdString());
+                library.runAsync ([this, rootPath] { library.addRoot (rootPath, false); });
+            }
             const auto restoredSample = state->getIntAttribute ("selectedSample", 0);
             const auto sampleCount = static_cast<int> (preset.samples.size());
             selectedSample = sampleCount > 0 ? std::clamp (restoredSample, 0, sampleCount - 1) : 0;

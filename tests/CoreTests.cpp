@@ -299,6 +299,33 @@ void testAsyncLibrary (const fs::path& temporary)
     library.setFavorite (root / "Presets" / "Ambient" / "Async.nka", true);
     require (library.getRevision() > publishedRevision, "Favorite changes publish a new library revision");
     library.shutdown();
+
+    // Plugin construction must not synchronously load saved paths/settings.
+    // The deferred mode performs that work only after an explicit worker task.
+    m35::PresetLibrary deferredLibrary (temporary / "async-settings.json", true, true);
+    require (deferredLibrary.getRoots().empty(),
+             "Deferred library constructor does not read saved roots on the host thread");
+    std::mutex deferredMutex;
+    std::condition_variable deferredCondition;
+    bool deferredScanCompleted = false;
+    deferredLibrary.setRescanCallback ([&]
+    {
+        std::lock_guard lock (deferredMutex);
+        deferredScanCompleted = true;
+        deferredCondition.notify_all();
+    });
+    deferredLibrary.enableAsyncRescan();
+    deferredLibrary.runAsync ([&deferredLibrary] { deferredLibrary.initialize(); });
+    {
+        std::unique_lock lock (deferredMutex);
+        require (deferredCondition.wait_for (lock, std::chrono::seconds (5), [&]
+        {
+            return deferredScanCompleted
+                && deferredLibrary.entries().size() == 1
+                && deferredLibrary.query ("Async").size() == 1;
+        }), "Deferred library initialization loads roots and scans on its worker");
+    }
+    deferredLibrary.shutdown();
 }
 
 void testAsyncLibraryOperations (const fs::path& temporary)
