@@ -9,13 +9,13 @@
 namespace
 {
 
-const juce::Colour backgroundColour (0xff080e1a);
-const juce::Colour panelColour (0xff111b2d);
-const juce::Colour panelLightColour (0xff24344e);
-const juce::Colour violetColour (0xffc4b5fd);
-const juce::Colour blueColour (0xff5eead4);
-const juce::Colour textColour (0xfff8fafc);
-const juce::Colour mutedColour (0xff9aa9bd);
+const juce::Colour backgroundColour (0xff080708);
+const juce::Colour panelColour (0xff141014);
+const juce::Colour panelLightColour (0xff302027);
+const juce::Colour violetColour (0xff8f1d2c);
+const juce::Colour blueColour (0xffc04452);
+const juce::Colour textColour (0xfff8f5f6);
+const juce::Colour mutedColour (0xffa99ba0);
 
 std::filesystem::path fromJuceFile (const juce::File& file)
 {
