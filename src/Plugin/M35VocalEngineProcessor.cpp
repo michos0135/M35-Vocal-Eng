@@ -361,17 +361,18 @@ juce::AudioProcessorEditor* M35VocalEngineProcessor::createEditor()
 
 void M35VocalEngineProcessor::setParameter (const char* id, double value)
 {
-    // Editor-initiated preset changes are applied by message-thread
-    // continuations. Calling setValueNotifyingHost directly from a button
-    // callback can re-enter the host while FL Studio is still dispatching it.
+    // A preset can change more than twenty parameters at once. Sending a
+    // synchronous host notification for every value can re-enter FL Studio's
+    // VST3 wrapper while the editor is applying the preset and stall the host.
+    // Match restoreParametersSilently(): update the live parameter value
+    // without notifying the host. APVTS synchronizes its ValueTree on its timer,
+    // getStateInformation serializes the live values, and the editor refreshes
+    // its controls from the newly loaded preset.
     if (auto* parameter = apvts.getParameter (id))
     {
         const auto normalized = parameter->convertTo0to1 (static_cast<float> (value));
-        // Avoid a host callback for every parameter when a preset only changes
-        // a few values. This is especially important in FL Studio's VST3 wrapper.
         if (std::abs (parameter->getValue() - normalized) <= 1.0e-6f) return;
-        if (initializing) parameter->setValue (normalized);
-        else parameter->setValueNotifyingHost (normalized);
+        parameter->setValue (normalized);
     }
 }
 
