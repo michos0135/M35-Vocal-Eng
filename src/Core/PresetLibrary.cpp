@@ -480,6 +480,10 @@ void PresetLibrary::rescanAndStore (const std::vector<fs::path>& roots)
         const auto scanRoot = fs::is_directory (root / "Presets") ? root / "Presets" : root;
         std::error_code error;
         if (! fs::is_directory (scanRoot, error)) continue;
+        // Kontakt EXHALE presets all choose from the same Samples folder.
+        // Enumerate that folder once per library root, not once per preset.
+        std::vector<fs::path> kontaktSampleFiles;
+        bool kontaktSamplesScanned = false;
 
         const auto presetsRoot = root / "Presets";
         std::error_code categoryError;
@@ -519,7 +523,29 @@ void PresetLibrary::rescanAndStore (const std::vector<fs::path>& roots)
                 {
                     auto preset = Preset::load (path);
                     preset.library_root = root;
-                    applyKontaktSamples (preset, root);
+                    if (preset.from_kontakt_nka && preset.samples.empty() && ! kontaktSamplesScanned)
+                    {
+                        kontaktSamplesScanned = true;
+                        const auto samplesRoot = root / "Samples";
+                        std::error_code samplesError;
+                        if (fs::is_directory (samplesRoot, samplesError))
+                        {
+                            for (fs::recursive_directory_iterator sampleIt (
+                                     samplesRoot, fs::directory_options::skip_permission_denied, samplesError), sampleEnd;
+                                 sampleIt != sampleEnd && ! samplesError; sampleIt.increment (samplesError))
+                            {
+                                if (sampleIt->is_regular_file() && hasAudioExtension (sampleIt->path()))
+                                    kontaktSampleFiles.push_back (sampleIt->path());
+                            }
+                        }
+                        std::sort (kontaktSampleFiles.begin(), kontaktSampleFiles.end(),
+                                   [] (const fs::path& a, const fs::path& b)
+                                   {
+                                       return a.generic_string() < b.generic_string();
+                                   });
+                    }
+                    applyKontaktSamples (preset, root,
+                                         preset.from_kontakt_nka ? &kontaktSampleFiles : nullptr);
                     LibraryEntry entry { preset, normalPath (path), preset.favorite };
                     std::lock_guard lock (mutex_);
                     if (const auto favorite = favorites_.find (key); favorite != favorites_.end())
@@ -640,7 +666,8 @@ fs::path PresetLibrary::resolveSample (const Preset& preset, const std::string& 
     return normalPath (candidates.front());
 }
 
-void PresetLibrary::applyKontaktSamples (Preset& preset, const fs::path& requestedRoot) const
+void PresetLibrary::applyKontaktSamples (Preset& preset, const fs::path& requestedRoot,
+                                           const std::vector<fs::path>* cachedFiles) const
 {
     if (! preset.from_kontakt_nka || ! preset.samples.empty()) return;
 
@@ -648,30 +675,36 @@ void PresetLibrary::applyKontaktSamples (Preset& preset, const fs::path& request
                                         : rootForPath (preset.source_path);
     if (root.empty()) root = normalPath (fs::current_path());
     const auto samplesRoot = root / "Samples";
-    std::vector<fs::path> files;
-    std::error_code error;
-    if (fs::is_directory (samplesRoot, error))
+    std::vector<fs::path> discoveredFiles;
+    const std::vector<fs::path>* files = cachedFiles;
+    if (files == nullptr)
     {
-        for (fs::recursive_directory_iterator it (samplesRoot,
-                                                 fs::directory_options::skip_permission_denied,
-                                                 error), end;
-             it != end && ! error; it.increment (error))
+        std::error_code error;
+        if (fs::is_directory (samplesRoot, error))
         {
-            if (it->is_regular_file() && hasAudioExtension (it->path()))
-                files.push_back (it->path());
+            for (fs::recursive_directory_iterator it (samplesRoot,
+                                                     fs::directory_options::skip_permission_denied,
+                                                     error), end;
+                 it != end && ! error; it.increment (error))
+            {
+                if (it->is_regular_file() && hasAudioExtension (it->path()))
+                    discoveredFiles.push_back (it->path());
+            }
         }
+        std::sort (discoveredFiles.begin(), discoveredFiles.end(),
+                   [] (const fs::path& a, const fs::path& b)
+                   {
+                       return a.generic_string() < b.generic_string();
+                   });
+        files = &discoveredFiles;
     }
-    if (files.empty())
+    if (files->empty())
     {
         preset.description += " No local samples found.";
         return;
     }
 
-    std::sort (files.begin(), files.end(), [] (const fs::path& a, const fs::path& b)
-    {
-        return a.generic_string() < b.generic_string();
-    });
-    const auto samplePath = normalPath (files[stableHash (preset.name) % files.size()]);
+    const auto samplePath = normalPath ((*files)[stableHash (preset.name) % files->size()]);
     const auto relative = samplePath.lexically_relative (root);
     const auto relativeString = relative.generic_string();
     const auto outside = relativeString == ".." || relativeString.rfind ("../", 0) == 0;
